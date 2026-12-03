@@ -252,6 +252,7 @@ private enum MockOutcome: Sendable {
 
 private final class MockTTSProvider: TTSProvider, @unchecked Sendable {
     let audioFileExtension = "wav"
+    let maxSynthesisSpeed: Double
 
     private let lock = NSLock()
     private var outcomes: [MockOutcome]
@@ -262,15 +263,18 @@ private final class MockTTSProvider: TTSProvider, @unchecked Sendable {
     private var _cancelledCount = 0
     private var _activeCount = 0
     private var _synthesizedTexts: [String] = []
+    private var _synthesizedRates: [String] = []
 
     init(
         outcomes: [MockOutcome] = [],
         defaultOutcome: MockOutcome = .succeedWAV(delaySeconds: 0.0),
-        wavDuration: Double = 0.35
+        wavDuration: Double = 0.35,
+        maxSynthesisSpeed: Double = 4.0
     ) {
         self.outcomes = outcomes
         self.defaultOutcome = defaultOutcome
         self.wavData = makeSilentWAV(durationSeconds: wavDuration)
+        self.maxSynthesisSpeed = maxSynthesisSpeed
     }
 
     var attemptCount: Int {
@@ -297,12 +301,19 @@ private final class MockTTSProvider: TTSProvider, @unchecked Sendable {
         return _synthesizedTexts
     }
 
+    var synthesizedRates: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _synthesizedRates
+    }
+
     func synthesize(request: TTSRequest, registry: CancellationRegistry, language: AppLanguage) throws {
         let outcome: MockOutcome
         lock.lock()
         _attemptCount += 1
         _activeCount += 1
         _synthesizedTexts.append(request.text)
+        _synthesizedRates.append(request.rateString)
         if !outcomes.isEmpty {
             outcome = outcomes.removeFirst()
         } else {
@@ -498,8 +509,8 @@ enum ReadPopUnitTests {
         }
 
         await runner.run("AppConfig rateString and speedFromRate roundtrips") {
-            let expectedRates = ["-50%", "-25%", "+0%", "+25%", "+50%", "+75%", "+100%", "+125%"]
-            try expectEqual(availableSpeeds, [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25])
+            let expectedRates = ["-50%", "-25%", "+0%", "+25%", "+50%", "+75%", "+100%", "+125%", "+150%", "+175%", "+200%"]
+            try expectEqual(availableSpeeds, [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0])
 
             for (speed, expectedRate) in zip(availableSpeeds, expectedRates) {
                 let rate = AppConfig.rateString(forSpeed: speed)
@@ -509,7 +520,9 @@ enum ReadPopUnitTests {
             }
 
             try expectEqual(AppConfig.speedFromRate("-95%"), 0.5, "Clamp lower bound")
-            try expectEqual(AppConfig.speedFromRate("+300%"), 2.5, "Clamp upper bound")
+            try expectEqual(AppConfig.speedFromRate("+450%"), 4.0, "Clamp upper bound")
+            try expectEqual(EdgeTTSProvider(binaryPath: "/usr/bin/true").maxSynthesisSpeed, 2.0, "EdgeTTS caps synthesis rate at 2.0x")
+            try expectEqual(OpenAICompatibleTTSProvider(config: .defaults).maxSynthesisSpeed, 4.0, "OpenAI supports up to 4.0x")
             try expectNil(AppConfig.speedFromRate("100"), "Missing % suffix")
             try expectNil(AppConfig.speedFromRate("fast%"), "Non-numeric rate")
         }
@@ -1301,6 +1314,39 @@ enum ReadPopUnitTests {
             engine.jumpTo(index: 1, autoPlay: true)
             try expectEqual(engine.state, .playing(1), "Jumping after speed change should reuse cached audio immediately")
             try expectEqual(provider.attemptCount, countBeforeSpeedChange, "Should not trigger redundant re-synthesis for nearby speed")
+        }
+
+        await runner.runOnMain("TTSEngine relays speeds above 2.0x via AVAudioPlayer.rate for capped providers") {
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("readpop_engine_highspeed_\(UUID().uuidString.prefix(8))", isDirectory: true)
+            let provider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.01), maxSynthesisSpeed: 2.0)
+            var cfg = AppConfig.defaults(language: .en)
+            cfg.speed = 3.0
+            let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
+            defer { engine.shutdown() }
+
+            let doc = TextSegmenter.segment("High speed first sentence.\nHigh speed second sentence.")
+            engine.load(document: doc)
+
+            let started = await waitUntil(timeout: 2.0) {
+                provider.attemptCount >= 2 && provider.activeCount == 0 && engine.state == .playing(0)
+            }
+            try expect(started, "Both sentences should synthesize and start playing at 3.0x")
+            try expect(
+                provider.synthesizedRates.allSatisfy { $0 == "+100%" },
+                "Capped provider should synthesize at +100% (2.0x), got \(provider.synthesizedRates)"
+            )
+            let rateAt3x = try expectNotNil(engine.activePlaybackRate, "Active player should have a playback rate")
+            try expectApproxEqual(Double(rateAt3x), 1.5, "3.0x over 2.0x audio must play at 1.5x AVAudioPlayer.rate")
+
+            let countBeforeAdjust = provider.attemptCount
+            engine.setSpeed(2.5)
+            let rateAt25x = try expectNotNil(engine.activePlaybackRate)
+            try expectApproxEqual(Double(rateAt25x), 1.25, "2.5x over 2.0x audio must play at 1.25x AVAudioPlayer.rate")
+
+            engine.jumpTo(index: 1, autoPlay: true)
+            try expectEqual(engine.state, .playing(1))
+            try expectEqual(provider.attemptCount, countBeforeAdjust, "Switching between 2.0x and 3.0x must reuse +100% cache with zero refetch")
         }
 
         await runner.runOnMain("TTSEngine debounces rapid keyboard stepping without flooding provider") {

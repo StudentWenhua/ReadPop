@@ -49,7 +49,7 @@ export PATH="$HOME/.local/bin:$PATH"  # Make readpop available in this shell
 
 1. **Highlight text** in any macOS app (Safari, Chrome, Obsidian, VS Code, Notes, PDFs).
 2. Press **`Control + S` (`⌃S`)** — the floating reader pops up and begins speaking immediately.
-3. Press **`Space`** to pause/resume, **click any sentence** to jump, **`[` / `]`** for `0.5×`–`2.25×` speed, **`⋯`** for text size / UI language / config, or **`Esc`** to close with zero background processes left behind.
+3. Press **`Space`** to pause/resume, **click any sentence** to jump, **`[` / `]`** for `0.5×`–`3.0×` speed, **`⋯`** for text size / UI language / config, or **`Esc`** to close with zero background processes left behind.
 
 > [!NOTE]
 > **If `⌃S` doesn't trigger immediately in an already-open app:** Switch apps once (or reopen that app) so macOS reloads updated Services shortcuts. In Electron panes or custom PDF viewers that don't expose selections to macOS Services, copy the text and run `readpop` from Terminal to read the clipboard.
@@ -95,7 +95,7 @@ readpop --bind-shortcut "control+l"
 
 - **Native macOS Craft**: Built on `NSPanel` and `NSVisualEffectView` with crisp Light/Dark Mode adaptation, `LSUIElement` (no Dock clutter), saved window geometry, and an unobtrusive **`⋯`** menu for text size, live **8-language UI** (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `es`, `fr`, `de`), and opening `config.json`.
 - **Zero-Reflow Follow-Along**: Keeps natural paragraph rhythm, dims completed sentences, optically centers text inside per-line rounded highlight pills (even across multi-line wraps), previews sentence boundaries on hover, and yields auto-scroll whenever you scroll manually.
-- **Real Playback Control**: Instant `Space` pause/resume via `AVAudioPlayer`, click any sentence to jump, sentence/paragraph stepping, `0.5×`–`2.25×` live speed control, unified `Name (CODE)` voices (`Emma (EN)`, `Yunxi (ZH)`, `Nanami (JA)`, etc.), and parallel lookahead prefetch.
+- **Real Playback Control**: Instant `Space` pause/resume via `AVAudioPlayer`, click any sentence to jump, sentence/paragraph stepping, `0.5×`–`3.0×` live speed control, unified `Name (CODE)` voices (`Emma (EN)`, `Yunxi (ZH)`, `Nanami (JA)`, etc.), and parallel lookahead prefetch.
 - **Markdown-Aware Cleaner**: Strips YAML frontmatter, Obsidian `[[wikilinks]]`, Markdown links, headings, tables, and emphasis symbols automatically so technical docs and notes read like natural prose.
 - **Pluggable, CI-Verified TTS Backends**: Ships with `edge-tts` (free, zero API key), standard `openai-compatible` HTTP TTS (OpenAI, SiliconFlow, local Kokoro-FastAPI, LocalAI, etc.), and a shell-injection-safe custom `command` provider.
 
@@ -145,7 +145,7 @@ readpop --version                             # Print version
 | Click any sentence | Jump immediately to that sentence |
 | `←` / `→` | Previous sentence (restarts current if >1.8s elapsed) / Next sentence |
 | `↑` / `↓` | Previous / Next paragraph |
-| `[` / `]` | Decrease / Increase speed (`0.5×` – `2.25×`, step `0.25×`) |
+| `[` / `]` | Decrease / Increase speed (`0.5×` – `3.0×`, step `0.25×`) |
 | `⌘+` / `⌘-` / `⌘0` | Increase / Decrease / Reset text size |
 | `⌘,` | Open `~/.config/readpop/config.json` |
 | `Esc` / `⌘W` / `⌘Q` | Stop playback and close panel |

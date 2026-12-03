@@ -5,7 +5,7 @@ struct VoiceOption: Equatable, Sendable {
     let displayTitle: String
 }
 
-let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25]
+let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
 
 struct OpenAICompatibleConfig: Codable, Equatable, Sendable {
     static let defaultVoices: [String] = [
@@ -242,7 +242,7 @@ struct AppConfig: Codable, Equatable, Sendable {
     }
 
     static func clampSpeed(_ speed: Double) -> Double {
-        max(0.5, min(2.5, speed))
+        max(0.5, min(4.0, speed))
     }
 
     static func load(from url: URL? = nil) -> AppConfig {

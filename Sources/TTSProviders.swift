@@ -126,7 +126,14 @@ final class CancellationRegistry: @unchecked Sendable {
 
 protocol TTSProvider: Sendable {
     var audioFileExtension: String { get }
+    /// Highest speaking-rate multiplier honored faithfully by the synthesis backend itself.
+    /// Target speeds above this ceiling are relayed transparently via `AVAudioPlayer.rate`.
+    var maxSynthesisSpeed: Double { get }
     func synthesize(request: TTSRequest, registry: CancellationRegistry, language: AppLanguage) throws
+}
+
+extension TTSProvider {
+    var maxSynthesisSpeed: Double { 4.0 }
 }
 
 enum TTSError: LocalizedError, Equatable, Sendable {
@@ -296,6 +303,8 @@ struct EdgeTTSProvider: TTSProvider {
     let binaryPath: String
 
     var audioFileExtension: String { "mp3" }
+    /// Microsoft Edge TTS silently caps server-side `--rate` at `+100%` (2.0x).
+    var maxSynthesisSpeed: Double { 2.0 }
 
     func synthesize(request: TTSRequest, registry: CancellationRegistry, language: AppLanguage) throws {
         guard FileManager.default.isExecutableFile(atPath: binaryPath) else {

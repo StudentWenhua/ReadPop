@@ -382,6 +382,14 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - Internal Playback
 
+    var activePlaybackRate: Float? {
+        currentPlayer?.rate
+    }
+
+    private func synthesisSpeed(for targetSpeed: Double) -> Double {
+        max(0.5, min(targetSpeed, provider.maxSynthesisSpeed))
+    }
+
     private func playSegment(at index: Int) {
         guard let doc = document, index >= 0, index < doc.segments.count else {
             state = .finished
@@ -404,8 +412,9 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         let gen = playbackGeneration
 
         let voice = config.voice
-        let speed = config.speed
-        let rateStr = AppConfig.rateString(forSpeed: speed)
+        let targetSpeed = config.speed
+        let synthSpeed = synthesisSpeed(for: targetSpeed)
+        let rateStr = AppConfig.rateString(forSpeed: synthSpeed)
         let key = CacheKey(
             documentID: documentID,
             segmentIndex: index,
@@ -419,7 +428,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
            prepared.segmentIndex == index,
            prepared.voice == voice,
            prepared.synthesizedSpeed > 0,
-           (0.5...2.0).contains(speed / prepared.synthesizedSpeed) {
+           (0.5...2.0).contains(targetSpeed / prepared.synthesizedSpeed) {
             preparedNext = nil
             startPreparedAudioPlayer(prepared.player, index: index, synthesizedSpeed: prepared.synthesizedSpeed)
             schedulePrefetch(after: index)
@@ -428,7 +437,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         }
 
         if let cachedURL = audioCache[key], FileManager.default.fileExists(atPath: cachedURL.path) {
-            startAudioPlayer(url: cachedURL, index: index, synthesizedSpeed: speed)
+            startAudioPlayer(url: cachedURL, index: index, synthesizedSpeed: synthSpeed)
             schedulePrefetch(after: index)
             prepareNextPlayerIfReady()
             return
@@ -440,7 +449,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             segmentIndex: index,
             provider: config.provider,
             voice: voice,
-            targetSpeed: speed,
+            targetSpeed: targetSpeed,
             ratioBounds: 0.5...2.0
         ) {
             startAudioPlayer(url: reusable.url, index: index, synthesizedSpeed: reusable.synthesizedSpeed)
@@ -455,7 +464,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         synthesizeSegment(
             key: key,
             text: seg.text,
-            speed: speed,
+            speed: synthSpeed,
             highPriority: true,
             retryOnce: true
         ) { [weak self] result in
@@ -464,7 +473,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
             switch result {
             case .success(let url):
-                self.startAudioPlayer(url: url, index: index, synthesizedSpeed: speed)
+                self.startAudioPlayer(url: url, index: index, synthesizedSpeed: synthSpeed)
                 self.schedulePrefetch(after: index)
                 self.prepareNextPlayerIfReady()
             case .failure(let err):
@@ -523,13 +532,14 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
     private func hasPlayableCache(at index: Int) -> Bool {
         let voice = config.voice
-        let speed = config.speed
+        let targetSpeed = config.speed
+        let synthSpeed = synthesisSpeed(for: targetSpeed)
         if let prepared = preparedNext,
            prepared.documentID == documentID,
            prepared.segmentIndex == index,
            prepared.voice == voice,
            prepared.synthesizedSpeed > 0,
-           (0.5...2.0).contains(speed / prepared.synthesizedSpeed) {
+           (0.5...2.0).contains(targetSpeed / prepared.synthesizedSpeed) {
             return true
         }
         let key = CacheKey(
@@ -537,7 +547,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             segmentIndex: index,
             provider: config.provider,
             voice: voice,
-            rateString: AppConfig.rateString(forSpeed: speed)
+            rateString: AppConfig.rateString(forSpeed: synthSpeed)
         )
         if let url = audioCache[key], FileManager.default.fileExists(atPath: url.path) {
             return true
@@ -546,7 +556,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             segmentIndex: index,
             provider: config.provider,
             voice: voice,
-            targetSpeed: speed,
+            targetSpeed: targetSpeed,
             ratioBounds: 0.5...2.0
         ) != nil
     }
@@ -557,14 +567,15 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
         let voice = config.voice
-        let speed = config.speed
+        let targetSpeed = config.speed
+        let synthSpeed = synthesisSpeed(for: targetSpeed)
 
         if let existing = preparedNext,
            existing.documentID == documentID,
            existing.segmentIndex == nextIdx,
            existing.voice == voice,
            existing.synthesizedSpeed > 0,
-           (0.5...2.0).contains(speed / existing.synthesizedSpeed) {
+           (0.5...2.0).contains(targetSpeed / existing.synthesizedSpeed) {
             return
         }
 
@@ -573,18 +584,18 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             segmentIndex: nextIdx,
             provider: config.provider,
             voice: voice,
-            rateString: AppConfig.rateString(forSpeed: speed)
+            rateString: AppConfig.rateString(forSpeed: synthSpeed)
         )
 
         let candidate: (url: URL, synthesizedSpeed: Double)?
         if let exactURL = audioCache[exactKey], FileManager.default.fileExists(atPath: exactURL.path) {
-            candidate = (exactURL, speed)
+            candidate = (exactURL, synthSpeed)
         } else {
             candidate = findReusableCachedAudio(
                 segmentIndex: nextIdx,
                 provider: config.provider,
                 voice: voice,
-                targetSpeed: speed,
+                targetSpeed: targetSpeed,
                 ratioBounds: 0.5...2.0
             )
         }
@@ -608,7 +619,8 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private var prefetchLookaheadCount: Int {
-        config.speed >= 1.75 ? 5 : 3
+        if config.speed >= 2.5 { return 6 }
+        return config.speed >= 1.75 ? 5 : 3
     }
 
     private func applyLiveSpeed(to player: AVAudioPlayer) {
@@ -647,8 +659,9 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private func schedulePrefetch(after index: Int) {
         guard let doc = document else { return }
         let voice = config.voice
-        let speed = config.speed
-        let rateStr = AppConfig.rateString(forSpeed: speed)
+        let targetSpeed = config.speed
+        let synthSpeed = synthesisSpeed(for: targetSpeed)
+        let rateStr = AppConfig.rateString(forSpeed: synthSpeed)
 
         let upper = min(doc.segments.count - 1, index + prefetchLookaheadCount)
         guard index + 1 <= upper else { return }
@@ -668,7 +681,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                 segmentIndex: nextIdx,
                 provider: config.provider,
                 voice: voice,
-                targetSpeed: speed,
+                targetSpeed: targetSpeed,
                 ratioBounds: 0.65...1.5
             ) != nil {
                 continue
@@ -676,7 +689,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             synthesizeSegment(
                 key: key,
                 text: seg.text,
-                speed: speed,
+                speed: synthSpeed,
                 highPriority: false,
                 retryOnce: false,
                 completion: nil
