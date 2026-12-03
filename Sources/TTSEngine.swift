@@ -83,15 +83,6 @@ private final class EngineLifecycleGuard: @unchecked Sendable {
     }
 }
 
-private struct PreparedAudio {
-    let documentID: UUID
-    let segmentIndex: Int
-    let voice: String
-    let url: URL
-    let synthesizedSpeed: Double
-    let player: AVAudioPlayer
-}
-
 @MainActor
 final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     var onStateChange: ((PlaybackState) -> Void)?
@@ -110,8 +101,11 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private var playbackGeneration = 0
     private var currentIndex = 0
     private var currentPlayer: AVAudioPlayer?
+    private var currentPlayerURL: URL?
     private var currentPlayerSynthesizedSpeed: Double = 1.0
-    private var preparedNext: PreparedAudio?
+    private var playbackWatchdog: Timer?
+    private var watchdogLastTime: TimeInterval = 0
+    private var watchdogLastProgressAt: Date = .distantPast
     private var pendingJumpTask: Task<Void, Never>?
 
     private let tempRoot: URL
@@ -166,7 +160,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         config = updated
         if providerChanged && injectedProvider == nil {
             provider = TTSProviderFactory.makeProvider(for: updated)
-            preparedNext = nil
             clearTempCache()
         }
         return true
@@ -196,6 +189,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
         switch state {
         case .playing(let idx):
+            stopPlaybackWatchdog()
             currentPlayer?.pause()
             state = .paused(idx)
 
@@ -204,12 +198,19 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             state = .paused(idx)
 
         case .paused(let idx):
-            if let player = currentPlayer {
-                applyLiveSpeed(to: player)
-                player.play()
-                state = .playing(idx)
-                schedulePrefetch(after: idx)
-                prepareNextPlayerIfReady()
+            if currentPlayer != nil {
+                applyLiveSpeedToCurrentPlayer(resumePlayback: true)
+                if let activePlayer = currentPlayer {
+                    if !activePlayer.isPlaying && !activePlayer.play() {
+                        playSegment(at: idx)
+                        return
+                    }
+                    state = .playing(idx)
+                    startPlaybackWatchdog(for: activePlayer)
+                    schedulePrefetch(after: idx)
+                } else {
+                    playSegment(at: idx)
+                }
             } else {
                 playSegment(at: idx)
             }
@@ -269,8 +270,14 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         if let player = currentPlayer, player.currentTime > 1.8, currentIndex > 0 {
             player.currentTime = 0
             if case .paused(let idx) = state {
-                player.play()
-                state = .playing(idx)
+                if player.play() {
+                    state = .playing(idx)
+                    startPlaybackWatchdog(for: player)
+                } else {
+                    playSegment(at: idx)
+                }
+            } else if case .playing = state {
+                startPlaybackWatchdog(for: player)
             }
             return
         }
@@ -314,12 +321,16 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             config.save()
         }
 
-        if let player = currentPlayer {
-            applyLiveSpeed(to: player)
+        if currentPlayer != nil {
+            let isPlaying: Bool
+            if case .playing = state { isPlaying = true } else { isPlaying = false }
+            applyLiveSpeedToCurrentPlayer(resumePlayback: isPlaying)
+            if isPlaying, let activePlayer = currentPlayer {
+                startPlaybackWatchdog(for: activePlayer)
+            }
         }
         if let active = state.activeIndex {
             schedulePrefetch(after: active)
-            prepareNextPlayerIfReady()
         }
     }
 
@@ -332,14 +343,16 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
         // Immediately cancel obsolete prefetch for the previous voice so concurrency slots serve the new voice
         cancelStalePrefetch()
-        preparedNext = nil
 
         guard let active = state.activeIndex else { return }
         if state.isPlayingOrBuffering {
             playSegment(at: active)
         } else {
+            stopPlaybackWatchdog()
+            currentPlayer?.delegate = nil
             currentPlayer?.stop()
             currentPlayer = nil
+            currentPlayerURL = nil
             schedulePrefetch(after: active - 1)
         }
     }
@@ -386,6 +399,12 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         currentPlayer?.rate
     }
 
+    /// Test hook: simulates AVAudioPlayer silently stalling without firing `audioPlayerDidFinishPlaying`.
+    func simulatePlaybackStallForTesting() {
+        currentPlayer?.delegate = nil
+        currentPlayer?.stop()
+    }
+
     private func synthesisSpeed(for targetSpeed: Double) -> Double {
         max(0.5, min(targetSpeed, provider.maxSynthesisSpeed))
     }
@@ -423,23 +442,9 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             rateString: rateStr
         )
 
-        if let prepared = preparedNext,
-           prepared.documentID == documentID,
-           prepared.segmentIndex == index,
-           prepared.voice == voice,
-           prepared.synthesizedSpeed > 0,
-           (0.5...2.0).contains(targetSpeed / prepared.synthesizedSpeed) {
-            preparedNext = nil
-            startPreparedAudioPlayer(prepared.player, index: index, synthesizedSpeed: prepared.synthesizedSpeed)
-            schedulePrefetch(after: index)
-            prepareNextPlayerIfReady()
-            return
-        }
-
         if let cachedURL = audioCache[key], FileManager.default.fileExists(atPath: cachedURL.path) {
             startAudioPlayer(url: cachedURL, index: index, synthesizedSpeed: synthSpeed)
             schedulePrefetch(after: index)
-            prepareNextPlayerIfReady()
             return
         }
 
@@ -454,7 +459,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         ) {
             startAudioPlayer(url: reusable.url, index: index, synthesizedSpeed: reusable.synthesizedSpeed)
             schedulePrefetch(after: index)
-            prepareNextPlayerIfReady()
             return
         }
 
@@ -475,7 +479,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             case .success(let url):
                 self.startAudioPlayer(url: url, index: index, synthesizedSpeed: synthSpeed)
                 self.schedulePrefetch(after: index)
-                self.prepareNextPlayerIfReady()
             case .failure(let err):
                 if case TTSError.cancelled = err { return }
                 let lang = self.config.resolvedLanguage
@@ -490,58 +493,66 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func startPreparedAudioPlayer(_ player: AVAudioPlayer, index: Int, synthesizedSpeed: Double) {
+    private func makeConfiguredPlayer(
+        url: URL,
+        synthesizedSpeed: Double,
+        resumeAt time: TimeInterval = 0
+    ) throws -> AVAudioPlayer {
+        let player = try AVAudioPlayer(contentsOf: url)
         player.delegate = self
-        player.enableRate = true
-        self.currentPlayerSynthesizedSpeed = synthesizedSpeed
-        applyLiveSpeed(to: player)
-        player.play()
-        self.currentPlayer = player
-        self.state = .playing(index)
+        let ratio = Float(max(0.5, min(2.0, config.speed / max(0.5, synthesizedSpeed))))
+        // Only enable CoreAudio's Resampler2 rate unit when local rate scaling is actually needed.
+        // At 1.0x ratio, direct passthrough avoids macOS AVAudioPlayer EOF stalls completely.
+        if abs(ratio - 1.0) > 0.005 {
+            player.enableRate = true
+            player.rate = ratio
+        }
+        if time > 0, player.duration > 0 {
+            player.currentTime = min(time, max(0, player.duration - 0.05))
+        }
+        player.prepareToPlay()
+        return player
     }
 
     private func startAudioPlayer(url: URL, index: Int, synthesizedSpeed: Double) {
+        stopPlaybackWatchdog()
+        currentPlayer?.delegate = nil
+        currentPlayer?.stop()
+        currentPlayer = nil
+        currentPlayerURL = nil
+
         do {
-            let player = try AVAudioPlayer(contentsOf: url)
-            player.delegate = self
-            player.enableRate = true
-            self.currentPlayerSynthesizedSpeed = synthesizedSpeed
-            applyLiveSpeed(to: player)
-            player.prepareToPlay()
-            player.play()
+            var player = try makeConfiguredPlayer(url: url, synthesizedSpeed: synthesizedSpeed)
+            if !player.play() {
+                // Retry once with a fresh AudioQueue instance if CoreAudio rejected the first start.
+                player.delegate = nil
+                player.stop()
+                player = try makeConfiguredPlayer(url: url, synthesizedSpeed: synthesizedSpeed)
+                guard player.play() else {
+                    throw TTSError.playbackFailed("AVAudioPlayer failed to start playback")
+                }
+            }
             self.currentPlayer = player
+            self.currentPlayerURL = url
+            self.currentPlayerSynthesizedSpeed = synthesizedSpeed
             self.state = .playing(index)
+            self.startPlaybackWatchdog(for: player)
         } catch {
-            let msg = TTSError.playbackFailed(error.localizedDescription)
-                .localizedDescription(for: config.resolvedLanguage)
+            let msg: String
+            if let ttsErr = error as? TTSError {
+                msg = ttsErr.localizedDescription(for: config.resolvedLanguage)
+            } else {
+                msg = TTSError.playbackFailed(error.localizedDescription)
+                    .localizedDescription(for: config.resolvedLanguage)
+            }
             self.state = .error(index, msg)
         }
-    }
-
-    private func nextSpeakableIndex(after index: Int) -> Int? {
-        guard let doc = document else { return nil }
-        var idx = index + 1
-        while idx < doc.segments.count {
-            if doc.segments[idx].text.rangeOfCharacter(from: .alphanumerics) != nil {
-                return idx
-            }
-            idx += 1
-        }
-        return nil
     }
 
     private func hasPlayableCache(at index: Int) -> Bool {
         let voice = config.voice
         let targetSpeed = config.speed
         let synthSpeed = synthesisSpeed(for: targetSpeed)
-        if let prepared = preparedNext,
-           prepared.documentID == documentID,
-           prepared.segmentIndex == index,
-           prepared.voice == voice,
-           prepared.synthesizedSpeed > 0,
-           (0.5...2.0).contains(targetSpeed / prepared.synthesizedSpeed) {
-            return true
-        }
         let key = CacheKey(
             documentID: documentID,
             segmentIndex: index,
@@ -561,71 +572,79 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         ) != nil
     }
 
-    private func prepareNextPlayerIfReady() {
-        guard let nextIdx = nextSpeakableIndex(after: currentIndex) else {
-            preparedNext = nil
-            return
-        }
-        let voice = config.voice
-        let targetSpeed = config.speed
-        let synthSpeed = synthesisSpeed(for: targetSpeed)
-
-        if let existing = preparedNext,
-           existing.documentID == documentID,
-           existing.segmentIndex == nextIdx,
-           existing.voice == voice,
-           existing.synthesizedSpeed > 0,
-           (0.5...2.0).contains(targetSpeed / existing.synthesizedSpeed) {
-            return
-        }
-
-        let exactKey = CacheKey(
-            documentID: documentID,
-            segmentIndex: nextIdx,
-            provider: config.provider,
-            voice: voice,
-            rateString: AppConfig.rateString(forSpeed: synthSpeed)
-        )
-
-        let candidate: (url: URL, synthesizedSpeed: Double)?
-        if let exactURL = audioCache[exactKey], FileManager.default.fileExists(atPath: exactURL.path) {
-            candidate = (exactURL, synthSpeed)
-        } else {
-            candidate = findReusableCachedAudio(
-                segmentIndex: nextIdx,
-                provider: config.provider,
-                voice: voice,
-                targetSpeed: targetSpeed,
-                ratioBounds: 0.5...2.0
-            )
-        }
-
-        guard let candidate else {
-            preparedNext = nil
-            return
-        }
-        if let player = try? AVAudioPlayer(contentsOf: candidate.url) {
-            player.enableRate = true
-            player.prepareToPlay()
-            preparedNext = PreparedAudio(
-                documentID: documentID,
-                segmentIndex: nextIdx,
-                voice: voice,
-                url: candidate.url,
-                synthesizedSpeed: candidate.synthesizedSpeed,
-                player: player
-            )
-        }
-    }
-
     private var prefetchLookaheadCount: Int {
         if config.speed >= 2.5 { return 6 }
         return config.speed >= 1.75 ? 5 : 3
     }
 
-    private func applyLiveSpeed(to player: AVAudioPlayer) {
-        let ratio = config.speed / max(0.5, currentPlayerSynthesizedSpeed)
-        player.rate = Float(max(0.5, min(2.0, ratio)))
+    private func applyLiveSpeedToCurrentPlayer(resumePlayback: Bool) {
+        guard let player = currentPlayer else { return }
+        let ratio = Float(max(0.5, min(2.0, config.speed / max(0.5, currentPlayerSynthesizedSpeed))))
+        if player.enableRate {
+            player.rate = ratio
+            return
+        }
+        guard abs(ratio - 1.0) > 0.005, let url = currentPlayerURL else { return }
+        let resumeTime = player.currentTime
+        player.delegate = nil
+        player.stop()
+        if let rebuilt = try? makeConfiguredPlayer(
+            url: url,
+            synthesizedSpeed: currentPlayerSynthesizedSpeed,
+            resumeAt: resumeTime
+        ) {
+            currentPlayer = rebuilt
+            if resumePlayback {
+                _ = rebuilt.play()
+            }
+        }
+    }
+
+    private func startPlaybackWatchdog(for player: AVAudioPlayer) {
+        stopPlaybackWatchdog()
+        let expectedPlayerID = ObjectIdentifier(player)
+        let startWall = Date()
+        let effectiveRate = Double(max(0.5, player.enableRate ? player.rate : 1.0))
+        let remainingAudio = max(0.15, player.duration - player.currentTime)
+        let maxWallAllowance = (remainingAudio / effectiveRate) + 1.5
+        watchdogLastTime = player.currentTime
+        watchdogLastProgressAt = startWall
+
+        playbackWatchdog = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard case .playing = self.state,
+                      let current = self.currentPlayer,
+                      ObjectIdentifier(current) == expectedPlayerID else {
+                    self.stopPlaybackWatchdog()
+                    return
+                }
+
+                let now = Date()
+                if !current.isPlaying {
+                    self.advanceAfterFinished(playerID: expectedPlayerID)
+                    return
+                }
+
+                let nowTime = current.currentTime
+                if abs(nowTime - self.watchdogLastTime) >= 0.005 {
+                    self.watchdogLastTime = nowTime
+                    self.watchdogLastProgressAt = now
+                    return
+                }
+
+                let stalledFor = now.timeIntervalSince(self.watchdogLastProgressAt)
+                let elapsedWall = now.timeIntervalSince(startWall)
+                if stalledFor >= 0.9 || (current.duration > 0 && elapsedWall >= maxWallAllowance) {
+                    self.advanceAfterFinished(playerID: expectedPlayerID)
+                }
+            }
+        }
+    }
+
+    private func stopPlaybackWatchdog() {
+        playbackWatchdog?.invalidate()
+        playbackWatchdog = nil
     }
 
     private func findReusableCachedAudio(
@@ -828,9 +847,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                 } else {
                     if self.documentID == key.documentID && lifecycle.isValid(documentID: key.documentID) {
                         self.audioCache[key] = outURL
-                        if self.nextSpeakableIndex(after: self.currentIndex) == key.segmentIndex {
-                            self.prepareNextPlayerIfReady()
-                        }
                     } else {
                         try? FileManager.default.removeItem(at: outURL)
                     }
@@ -856,13 +872,14 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func stopPlaybackInternal(terminateSynthesis: Bool) {
+        stopPlaybackWatchdog()
         pendingJumpTask?.cancel()
         pendingJumpTask = nil
         currentPlayer?.delegate = nil
         currentPlayer?.stop()
         currentPlayer = nil
+        currentPlayerURL = nil
         if terminateSynthesis {
-            preparedNext = nil
             playbackGeneration += 1
             lifecycle.bumpPrefetchEpoch()
             priorityRegistry.cancelAll()
@@ -884,24 +901,48 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         audioCache.removeAll()
     }
 
+    private func advanceAfterFinished(playerID: ObjectIdentifier) {
+        guard let current = self.currentPlayer, ObjectIdentifier(current) == playerID else { return }
+        stopPlaybackWatchdog()
+        current.delegate = nil
+        current.stop()
+        self.currentPlayer = nil
+        self.currentPlayerURL = nil
+
+        guard let doc = self.document else {
+            self.state = .idle
+            return
+        }
+        if self.currentIndex + 1 < doc.segments.count {
+            self.playSegment(at: self.currentIndex + 1)
+        } else {
+            self.state = .finished
+        }
+    }
+
     // MARK: - AVAudioPlayerDelegate
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let finishedPlayerID = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard let current = self.currentPlayer, ObjectIdentifier(current) == finishedPlayerID else { return }
-            self.currentPlayer = nil
+            self?.advanceAfterFinished(playerID: finishedPlayerID)
+        }
+    }
 
-            guard let doc = self.document else {
-                self.state = .idle
-                return
-            }
-            if self.currentIndex + 1 < doc.segments.count {
-                self.playSegment(at: self.currentIndex + 1)
-            } else {
-                self.state = .finished
-            }
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let failedPlayerID = ObjectIdentifier(player)
+        let detail = error?.localizedDescription ?? "Audio decode error"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let current = self.currentPlayer, ObjectIdentifier(current) == failedPlayerID else { return }
+            self.stopPlaybackWatchdog()
+            current.delegate = nil
+            current.stop()
+            self.currentPlayer = nil
+            self.currentPlayerURL = nil
+            let msg = TTSError.playbackFailed(detail)
+                .localizedDescription(for: self.config.resolvedLanguage)
+            self.state = .error(self.currentIndex, msg)
         }
     }
 }

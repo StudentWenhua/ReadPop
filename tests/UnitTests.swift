@@ -1332,6 +1332,7 @@ enum ReadPopUnitTests {
                 provider.attemptCount >= 2 && provider.activeCount == 0 && engine.state == .playing(0)
             }
             try expect(started, "Both sentences should synthesize and start playing at 3.0x")
+            try await Task.sleep(nanoseconds: 50_000_000)
             try expect(
                 provider.synthesizedRates.allSatisfy { $0 == "+100%" },
                 "Capped provider should synthesize at +100% (2.0x), got \(provider.synthesizedRates)"
@@ -1347,6 +1348,30 @@ enum ReadPopUnitTests {
             engine.jumpTo(index: 1, autoPlay: true)
             try expectEqual(engine.state, .playing(1))
             try expectEqual(provider.attemptCount, countBeforeAdjust, "Switching between 2.0x and 3.0x must reuse +100% cache with zero refetch")
+        }
+
+        await runner.runOnMain("TTSEngine playback watchdog recovers if AVAudioPlayer stalls without delegate callback") {
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("readpop_engine_watchdog_\(UUID().uuidString.prefix(8))", isDirectory: true)
+            let provider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.01), wavDuration: 0.60)
+            var cfg = AppConfig.defaults(language: .en)
+            cfg.speed = 2.0
+            let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
+            defer { engine.shutdown() }
+
+            let doc = TextSegmenter.segment("First sentence that stalls silently.\nSecond sentence must auto-advance.")
+            engine.load(document: doc)
+
+            let playing0 = await waitUntil(timeout: 2.0) { engine.state == .playing(0) }
+            try expect(playing0, "Sentence 0 should start playing")
+
+            // Simulate macOS AVAudioPlayer silently stopping without firing audioPlayerDidFinishPlaying
+            engine.simulatePlaybackStallForTesting()
+
+            let advancedTo1 = await waitUntil(timeout: 1.5) {
+                engine.state == .playing(1) || engine.state == .finished
+            }
+            try expect(advancedTo1, "Playback watchdog must recover and advance to sentence 1 automatically")
         }
 
         await runner.runOnMain("TTSEngine debounces rapid keyboard stepping without flooding provider") {
