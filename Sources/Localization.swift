@@ -1,0 +1,590 @@
+import Foundation
+
+enum AppLanguage: String, Codable, Equatable, CaseIterable, Sendable {
+    case en = "en"
+    case zhHans = "zh-Hans"
+    case zhHant = "zh-Hant"
+    case ja = "ja"
+    case ko = "ko"
+    case es = "es"
+    case fr = "fr"
+    case de = "de"
+
+    /// Native display name (autonym) shown in the Language submenu so users can always find their own language.
+    var nativeName: String {
+        switch self {
+        case .en: return "English"
+        case .zhHans: return "简体中文"
+        case .zhHant: return "繁體中文"
+        case .ja: return "日本語"
+        case .ko: return "한국어"
+        case .es: return "Español"
+        case .fr: return "Français"
+        case .de: return "Deutsch"
+        }
+    }
+}
+
+/// Unified, language-neutral voice presets for edge-tts (consistent across all UI languages).
+let curatedEdgeVoices: [VoiceOption] = [
+    VoiceOption(id: "en-US-EmmaMultilingualNeural", displayTitle: "Emma (EN)"),
+    VoiceOption(id: "en-US-AndrewMultilingualNeural", displayTitle: "Andrew (EN)"),
+    VoiceOption(id: "zh-CN-YunxiNeural", displayTitle: "Yunxi (ZH)"),
+    VoiceOption(id: "zh-CN-YunjianNeural", displayTitle: "Yunjian (ZH)"),
+    VoiceOption(id: "zh-CN-XiaoxiaoNeural", displayTitle: "Xiaoxiao (ZH)"),
+    VoiceOption(id: "zh-CN-YunyangNeural", displayTitle: "Yunyang (ZH)"),
+    VoiceOption(id: "zh-TW-HsiaoChenNeural", displayTitle: "HsiaoChen (ZH-TW)"),
+    VoiceOption(id: "ja-JP-NanamiNeural", displayTitle: "Nanami (JA)"),
+    VoiceOption(id: "ko-KR-SunHiNeural", displayTitle: "SunHi (KO)"),
+    VoiceOption(id: "es-ES-ElviraNeural", displayTitle: "Elvira (ES)"),
+    VoiceOption(id: "fr-FR-YvetteNeural", displayTitle: "Yvette (FR)"),
+    VoiceOption(id: "de-DE-TanjaNeural", displayTitle: "Tanja (DE)"),
+]
+
+struct L10n: Sendable {
+    let language: AppLanguage
+
+    init(language: AppLanguage) {
+        self.language = language
+    }
+
+    init(preference: String, preferredLanguages: [String] = Locale.preferredLanguages) {
+        self.language = Self.resolve(preference: preference, preferredLanguages: preferredLanguages)
+    }
+
+    static func resolve(
+        preference: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> AppLanguage {
+        let normalized = preference
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        if normalized.isEmpty || normalized == "auto" {
+            for candidate in preferredLanguages {
+                if let matched = matchLocaleTag(candidate) {
+                    return matched
+                }
+            }
+            return .en
+        }
+
+        if let matched = matchLocaleTag(normalized) {
+            return matched
+        }
+
+        for candidate in preferredLanguages {
+            if let matched = matchLocaleTag(candidate) {
+                return matched
+            }
+        }
+        return .en
+    }
+
+    private static func matchLocaleTag(_ rawTag: String) -> AppLanguage? {
+        let tag = rawTag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+
+        if tag == "zh-hant" || tag.hasPrefix("zh-hant-")
+            || tag == "zh-tw" || tag == "zh-hk" || tag == "zh-mo" {
+            return .zhHant
+        }
+        if tag == "zh" || tag == "zh-hans" || tag.hasPrefix("zh-hans-")
+            || tag == "zh-cn" || tag == "zh-sg" || tag.hasPrefix("zh-") {
+            return .zhHans
+        }
+        if tag == "en" || tag.hasPrefix("en-") { return .en }
+        if tag == "ja" || tag.hasPrefix("ja-") { return .ja }
+        if tag == "ko" || tag.hasPrefix("ko-") { return .ko }
+        if tag == "es" || tag.hasPrefix("es-") { return .es }
+        if tag == "fr" || tag.hasPrefix("fr-") { return .fr }
+        if tag == "de" || tag.hasPrefix("de-") { return .de }
+        return nil
+    }
+
+    // MARK: - Status Texts
+
+    var buffering: String {
+        switch language {
+        case .en: return "Synthesizing"
+        case .zhHans: return "合成中"
+        case .zhHant: return "合成中"
+        case .ja: return "合成中"
+        case .ko: return "합성 중"
+        case .es: return "Sintetizando"
+        case .fr: return "Synthèse"
+        case .de: return "Synthese"
+        }
+    }
+
+    var paused: String {
+        switch language {
+        case .en: return "Paused"
+        case .zhHans: return "已暂停"
+        case .zhHant: return "已暫停"
+        case .ja: return "一時停止"
+        case .ko: return "일시정지"
+        case .es: return "En pausa"
+        case .fr: return "En pause"
+        case .de: return "Pausiert"
+        }
+    }
+
+    func finished(count: Int) -> String {
+        switch language {
+        case .en: return "Done · \(count) \(count == 1 ? "sentence" : "sentences")"
+        case .zhHans: return "已读完 · \(count) 句"
+        case .zhHant: return "已讀完 · \(count) 句"
+        case .ja: return "完了 · \(count) 文"
+        case .ko: return "완료 · \(count)문장"
+        case .es: return "Listo · \(count) \(count == 1 ? "frase" : "frases")"
+        case .fr: return "Terminé · \(count) \(count == 1 ? "phrase" : "phrases")"
+        case .de: return "Fertig · \(count) \(count == 1 ? "Satz" : "Sätze")"
+        }
+    }
+
+    var retry: String {
+        switch language {
+        case .en: return "Retry"
+        case .zhHans: return "重试"
+        case .zhHant: return "重試"
+        case .ja: return "再試行"
+        case .ko: return "재시도"
+        case .es: return "Reintentar"
+        case .fr: return "Réessayer"
+        case .de: return "Erneut"
+        }
+    }
+
+    // MARK: - Tooltips, Menus & Accessibility
+
+    var pinTooltip: String {
+        switch language {
+        case .en: return "Pin window on top"
+        case .zhHans: return "置顶窗口"
+        case .zhHant: return "置頂視窗"
+        case .ja: return "最前面に固定"
+        case .ko: return "항상 위에 고정"
+        case .es: return "Fijar ventana"
+        case .fr: return "Épingler la fenêtre"
+        case .de: return "Fenster anheften"
+        }
+    }
+
+    var pinnedTooltip: String {
+        switch language {
+        case .en: return "Pinned on top (click to unpin)"
+        case .zhHans: return "已置顶（点击取消置顶）"
+        case .zhHant: return "已置頂（點擊取消置頂）"
+        case .ja: return "最前面に固定中（クリックで解除）"
+        case .ko: return "고정됨 (클릭하여 해제)"
+        case .es: return "Fijada (clic para desfijar)"
+        case .fr: return "Épinglée (cliquer pour détacher)"
+        case .de: return "Angeheftet (zum Lösen klicken)"
+        }
+    }
+
+    var unpinnedTooltip: String {
+        switch language {
+        case .en: return "Not pinned (click to pin on top)"
+        case .zhHans: return "未置顶（点击置顶窗口）"
+        case .zhHant: return "未置頂（點擊置頂視窗）"
+        case .ja: return "固定解除中（クリックで固定）"
+        case .ko: return "고정 안 됨 (클릭하여 고정)"
+        case .es: return "Sin fijar (clic para fijar)"
+        case .fr: return "Non épinglée (cliquer pour épingler)"
+        case .de: return "Nicht angeheftet (zum Anheften klicken)"
+        }
+    }
+
+    var fontSizeTooltip: String {
+        switch language {
+        case .en: return "Text size (⌘+ / ⌘-)"
+        case .zhHans: return "字号 (⌘+ / ⌘-)"
+        case .zhHant: return "字號 (⌘+ / ⌘-)"
+        case .ja: return "文字サイズ (⌘+ / ⌘-)"
+        case .ko: return "글자 크기 (⌘+ / ⌘-)"
+        case .es: return "Tamaño de texto (⌘+ / ⌘-)"
+        case .fr: return "Taille du texte (⌘+ / ⌘-)"
+        case .de: return "Textgröße (⌘+ / ⌘-)"
+        }
+    }
+
+    var moreOptionsTooltip: String {
+        switch language {
+        case .en: return "Text size, language & config"
+        case .zhHans: return "字号、语言与配置"
+        case .zhHant: return "字號、語言與設定"
+        case .ja: return "文字サイズ・言語・設定"
+        case .ko: return "글자 크기, 언어 및 설정"
+        case .es: return "Tamaño, idioma y configuración"
+        case .fr: return "Taille, langue et configuration"
+        case .de: return "Textgröße, Sprache & Konfiguration"
+        }
+    }
+
+    var menuFontSize: String {
+        switch language {
+        case .en: return "Text Size"
+        case .zhHans: return "字号"
+        case .zhHant: return "字號"
+        case .ja: return "文字サイズ"
+        case .ko: return "글자 크기"
+        case .es: return "Tamaño de texto"
+        case .fr: return "Taille du texte"
+        case .de: return "Textgröße"
+        }
+    }
+
+    var menuLanguage: String {
+        switch language {
+        case .en: return "Language"
+        case .zhHans: return "界面语言"
+        case .zhHant: return "介面語言"
+        case .ja: return "言語"
+        case .ko: return "언어"
+        case .es: return "Idioma"
+        case .fr: return "Langue"
+        case .de: return "Sprache"
+        }
+    }
+
+    var menuLanguageAuto: String {
+        switch language {
+        case .en: return "Follow System"
+        case .zhHans: return "跟随系统"
+        case .zhHant: return "跟隨系統"
+        case .ja: return "システムに従う"
+        case .ko: return "시스템 설정 따르기"
+        case .es: return "Seguir sistema"
+        case .fr: return "Suivre le système"
+        case .de: return "Systemsprache"
+        }
+    }
+
+    var menuOpenConfig: String {
+        switch language {
+        case .en: return "Open Config File…"
+        case .zhHans: return "打开配置文件…"
+        case .zhHant: return "打開設定檔…"
+        case .ja: return "設定ファイルを開く…"
+        case .ko: return "설정 파일 열기…"
+        case .es: return "Abrir configuración…"
+        case .fr: return "Ouvrir la configuration…"
+        case .de: return "Konfiguration öffnen…"
+        }
+    }
+
+    func menuFontSizeLabel(_ pt: Int) -> String {
+        switch (language, pt) {
+        case (.en, 14): return "Small (14 pt)"
+        case (.en, 16): return "Default (16 pt)"
+        case (.en, 18): return "Large (18 pt)"
+        case (.en, 20): return "Extra Large (20 pt)"
+        case (.zhHans, 14): return "小号 (14 pt)"
+        case (.zhHans, 16): return "标准 (16 pt)"
+        case (.zhHans, 18): return "大号 (18 pt)"
+        case (.zhHans, 20): return "特大 (20 pt)"
+        case (.zhHant, 14): return "小號 (14 pt)"
+        case (.zhHant, 16): return "標準 (16 pt)"
+        case (.zhHant, 18): return "大號 (18 pt)"
+        case (.zhHant, 20): return "特大 (20 pt)"
+        case (.ja, 14): return "小 (14 pt)"
+        case (.ja, 16): return "標準 (16 pt)"
+        case (.ja, 18): return "大 (18 pt)"
+        case (.ja, 20): return "特大 (20 pt)"
+        case (.ko, 14): return "작게 (14 pt)"
+        case (.ko, 16): return "기본 (16 pt)"
+        case (.ko, 18): return "크게 (18 pt)"
+        case (.ko, 20): return "아주 크게 (20 pt)"
+        case (.es, 14): return "Pequeño (14 pt)"
+        case (.es, 16): return "Normal (16 pt)"
+        case (.es, 18): return "Grande (18 pt)"
+        case (.es, 20): return "Muy grande (20 pt)"
+        case (.fr, 14): return "Petit (14 pt)"
+        case (.fr, 16): return "Normal (16 pt)"
+        case (.fr, 18): return "Grand (18 pt)"
+        case (.fr, 20): return "Très grand (20 pt)"
+        case (.de, 14): return "Klein (14 pt)"
+        case (.de, 16): return "Standard (16 pt)"
+        case (.de, 18): return "Groß (18 pt)"
+        case (.de, 20): return "Sehr groß (20 pt)"
+        default: return "\(pt) pt"
+        }
+    }
+
+    var closeTooltip: String {
+        switch language {
+        case .en: return "Close & stop (Esc)"
+        case .zhHans: return "关闭并停止 (Esc)"
+        case .zhHant: return "關閉並停止 (Esc)"
+        case .ja: return "閉じて停止 (Esc)"
+        case .ko: return "닫기 및 중지 (Esc)"
+        case .es: return "Cerrar y detener (Esc)"
+        case .fr: return "Fermer et arrêter (Esc)"
+        case .de: return "Schließen & stoppen (Esc)"
+        }
+    }
+
+    var prevSentenceTooltip: String {
+        switch language {
+        case .en: return "Previous sentence (←)"
+        case .zhHans: return "上一句 (←)"
+        case .zhHant: return "上一句 (←)"
+        case .ja: return "前の文 (←)"
+        case .ko: return "이전 문장 (←)"
+        case .es: return "Frase anterior (←)"
+        case .fr: return "Phrase précédente (←)"
+        case .de: return "Vorheriger Satz (←)"
+        }
+    }
+
+    var nextSentenceTooltip: String {
+        switch language {
+        case .en: return "Next sentence (→)"
+        case .zhHans: return "下一句 (→)"
+        case .zhHant: return "下一句 (→)"
+        case .ja: return "次の文 (→)"
+        case .ko: return "다음 문장 (→)"
+        case .es: return "Frase siguiente (→)"
+        case .fr: return "Phrase suivante (→)"
+        case .de: return "Nächster Satz (→)"
+        }
+    }
+
+    var playPauseTooltip: String {
+        switch language {
+        case .en: return "Pause / Resume (Space)"
+        case .zhHans: return "暂停 / 继续 (空格)"
+        case .zhHant: return "暫停 / 繼續 (空白鍵)"
+        case .ja: return "一時停止 / 再開 (Space)"
+        case .ko: return "일시정지 / 재생 (Space)"
+        case .es: return "Pausar / Reanudar (Espacio)"
+        case .fr: return "Pause / Lecture (Espace)"
+        case .de: return "Pause / Fortsetzen (Leertaste)"
+        }
+    }
+
+    var playAccessibility: String {
+        switch language {
+        case .en: return "Play"
+        case .zhHans: return "播放"
+        case .zhHant: return "播放"
+        case .ja: return "再生"
+        case .ko: return "재생"
+        case .es: return "Reproducir"
+        case .fr: return "Lire"
+        case .de: return "Abspielen"
+        }
+    }
+
+    var pauseAccessibility: String {
+        switch language {
+        case .en: return "Pause"
+        case .zhHans: return "暂停"
+        case .zhHant: return "暫停"
+        case .ja: return "一時停止"
+        case .ko: return "일시정지"
+        case .es: return "Pausar"
+        case .fr: return "Pause"
+        case .de: return "Pausieren"
+        }
+    }
+
+    var speedTooltip: String {
+        switch language {
+        case .en: return "Playback speed ([ / ])"
+        case .zhHans: return "朗读倍速 ([ / ])"
+        case .zhHant: return "朗讀倍速 ([ / ])"
+        case .ja: return "再生速度 ([ / ])"
+        case .ko: return "재생 속도 ([ / ])"
+        case .es: return "Velocidad ([ / ])"
+        case .fr: return "Vitesse ([ / ])"
+        case .de: return "Geschwindigkeit ([ / ])"
+        }
+    }
+
+    var voiceTooltip: String {
+        switch language {
+        case .en: return "Voice"
+        case .zhHans: return "音色"
+        case .zhHant: return "音色"
+        case .ja: return "音声"
+        case .ko: return "음성"
+        case .es: return "Voz"
+        case .fr: return "Voix"
+        case .de: return "Stimme"
+        }
+    }
+
+    var edgeVoiceOptions: [VoiceOption] {
+        curatedEdgeVoices
+    }
+
+    // MARK: - TTSError Descriptions
+
+    func errorBinaryNotFound(_ path: String) -> String {
+        switch language {
+        case .en: return "TTS binary not found: \(path)"
+        case .zhHans: return "未找到语音引擎: \(path)"
+        case .zhHant: return "找不到語音引擎: \(path)"
+        case .ja: return "音声エンジンが見つかりません: \(path)"
+        case .ko: return "TTS 실행 파일을 찾을 수 없음: \(path)"
+        case .es: return "Motor TTS no encontrado: \(path)"
+        case .fr: return "Moteur TTS introuvable : \(path)"
+        case .de: return "TTS-Programm nicht gefunden: \(path)"
+        }
+    }
+
+    func errorUnauthorized(statusCode: Int, detail: String) -> String {
+        let base: String
+        switch language {
+        case .en: base = "Unauthorized (HTTP \(statusCode))"
+        case .zhHans: base = "认证失败 (HTTP \(statusCode))"
+        case .zhHant: base = "驗證失敗 (HTTP \(statusCode))"
+        case .ja: base = "認証エラー (HTTP \(statusCode))"
+        case .ko: base = "인증 실패 (HTTP \(statusCode))"
+        case .es: base = "No autorizado (HTTP \(statusCode))"
+        case .fr: base = "Non autorisé (HTTP \(statusCode))"
+        case .de: base = "Nicht autorisiert (HTTP \(statusCode))"
+        }
+        return detail.isEmpty ? base : "\(base): \(detail)"
+    }
+
+    func errorRateLimited(detail: String) -> String {
+        let base: String
+        switch language {
+        case .en: base = "Rate limited (HTTP 429)"
+        case .zhHans: base = "请求过于频繁 (HTTP 429)"
+        case .zhHant: base = "請求過於頻繁 (HTTP 429)"
+        case .ja: base = "リクエスト制限 (HTTP 429)"
+        case .ko: base = "요청 한도 초과 (HTTP 429)"
+        case .es: base = "Límite alcanzado (HTTP 429)"
+        case .fr: base = "Limite atteinte (HTTP 429)"
+        case .de: base = "Ratenlimit erreicht (HTTP 429)"
+        }
+        return detail.isEmpty ? base : "\(base): \(detail)"
+    }
+
+    func errorHTTP(statusCode: Int, detail: String) -> String {
+        let base: String
+        switch language {
+        case .en: base = "HTTP error \(statusCode)"
+        case .zhHans: base = "HTTP 错误 \(statusCode)"
+        case .zhHant: base = "HTTP 錯誤 \(statusCode)"
+        case .ja: base = "HTTP エラー \(statusCode)"
+        case .ko: base = "HTTP 오류 \(statusCode)"
+        case .es: base = "Error HTTP \(statusCode)"
+        case .fr: base = "Erreur HTTP \(statusCode)"
+        case .de: base = "HTTP-Fehler \(statusCode)"
+        }
+        return detail.isEmpty ? base : "\(base): \(detail)"
+    }
+
+    func errorNetwork(_ detail: String) -> String {
+        switch language {
+        case .en: return "Network error: \(detail)"
+        case .zhHans: return "网络错误: \(detail)"
+        case .zhHant: return "網路錯誤: \(detail)"
+        case .ja: return "ネットワークエラー: \(detail)"
+        case .ko: return "네트워크 오류: \(detail)"
+        case .es: return "Error de red: \(detail)"
+        case .fr: return "Erreur réseau : \(detail)"
+        case .de: return "Netzwerkfehler: \(detail)"
+        }
+    }
+
+    func errorInvalidURL(_ raw: String) -> String {
+        switch language {
+        case .en: return "Invalid API URL: \(raw)"
+        case .zhHans: return "无效的 API 地址: \(raw)"
+        case .zhHant: return "無效的 API 網址: \(raw)"
+        case .ja: return "無効な API URL: \(raw)"
+        case .ko: return "잘못된 API URL: \(raw)"
+        case .es: return "URL de API inválida: \(raw)"
+        case .fr: return "URL d'API invalide : \(raw)"
+        case .de: return "Ungültige API-URL: \(raw)"
+        }
+    }
+
+    func errorInvalidConfig(_ detail: String) -> String {
+        switch language {
+        case .en: return "Invalid provider config: \(detail)"
+        case .zhHans: return "无效的引擎配置: \(detail)"
+        case .zhHant: return "無效的引擎設定: \(detail)"
+        case .ja: return "無効なプロバイダ設定: \(detail)"
+        case .ko: return "잘못된 공급자 설정: \(detail)"
+        case .es: return "Configuración inválida: \(detail)"
+        case .fr: return "Configuration invalide : \(detail)"
+        case .de: return "Ungültige Konfiguration: \(detail)"
+        }
+    }
+
+    func errorCommandFailed(code: Int32, detail: String) -> String {
+        switch language {
+        case .en: return detail.isEmpty ? "Synthesis failed (exit \(code))" : "Synthesis failed: \(detail)"
+        case .zhHans: return detail.isEmpty ? "语音合成失败 (错误码 \(code))" : "语音合成失败: \(detail)"
+        case .zhHant: return detail.isEmpty ? "語音合成失敗 (錯誤碼 \(code))" : "語音合成失敗: \(detail)"
+        case .ja: return detail.isEmpty ? "音声合成に失敗 (終了コード \(code))" : "音声合成に失敗: \(detail)"
+        case .ko: return detail.isEmpty ? "음성 합성 실패 (코드 \(code))" : "음성 합성 실패: \(detail)"
+        case .es: return detail.isEmpty ? "Error de síntesis (código \(code))" : "Error de síntesis: \(detail)"
+        case .fr: return detail.isEmpty ? "Échec de synthèse (code \(code))" : "Échec de synthèse : \(detail)"
+        case .de: return detail.isEmpty ? "Synthese fehlgeschlagen (Code \(code))" : "Synthese fehlgeschlagen: \(detail)"
+        }
+    }
+
+    func errorTimeout(_ seconds: Double) -> String {
+        let secs = Int(round(seconds))
+        switch language {
+        case .en: return "Synthesis timed out (\(secs)s)"
+        case .zhHans: return "语音合成超时 (\(secs)秒)"
+        case .zhHant: return "語音合成逾時 (\(secs)秒)"
+        case .ja: return "音声合成がタイムアウトしました (\(secs)秒)"
+        case .ko: return "음성 합성 시간 초과 (\(secs)초)"
+        case .es: return "Tiempo de espera agotado (\(secs)s)"
+        case .fr: return "Délai dépassé (\(secs)s)"
+        case .de: return "Zeitüberschreitung (\(secs)s)"
+        }
+    }
+
+    var errorEmptyAudio: String {
+        switch language {
+        case .en: return "No audio generated"
+        case .zhHans: return "未生成有效音频"
+        case .zhHant: return "未產生有效音訊"
+        case .ja: return "音声が生成されませんでした"
+        case .ko: return "생성된 오디오가 없음"
+        case .es: return "No se generó audio"
+        case .fr: return "Aucun audio généré"
+        case .de: return "Kein Audio erzeugt"
+        }
+    }
+
+    var errorCancelled: String {
+        switch language {
+        case .en: return "Cancelled"
+        case .zhHans: return "已取消"
+        case .zhHant: return "已取消"
+        case .ja: return "キャンセル"
+        case .ko: return "취소됨"
+        case .es: return "Cancelado"
+        case .fr: return "Annulé"
+        case .de: return "Abgebrochen"
+        }
+    }
+
+    func errorPlaybackFailed(_ detail: String) -> String {
+        switch language {
+        case .en: return "Audio playback failed: \(detail)"
+        case .zhHans: return "音频播放失败: \(detail)"
+        case .zhHant: return "音訊播放失敗: \(detail)"
+        case .ja: return "再生に失敗しました: \(detail)"
+        case .ko: return "오디오 재생 실패: \(detail)"
+        case .es: return "Error de reproducción: \(detail)"
+        case .fr: return "Échec de lecture : \(detail)"
+        case .de: return "Wiedergabefehler: \(detail)"
+        }
+    }
+}

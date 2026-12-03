@@ -1,0 +1,894 @@
+import AVFoundation
+import Foundation
+
+enum PlaybackState: Equatable {
+    case idle
+    case buffering(Int)
+    case playing(Int)
+    case paused(Int)
+    case finished
+    case error(Int, String)
+
+    var activeIndex: Int? {
+        switch self {
+        case .buffering(let i), .playing(let i), .paused(let i), .error(let i, _):
+            return i
+        case .idle, .finished:
+            return nil
+        }
+    }
+
+    var isPlayingOrBuffering: Bool {
+        switch self {
+        case .playing, .buffering:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+private struct CacheKey: Hashable, Sendable {
+    let documentID: UUID
+    let segmentIndex: Int
+    let provider: String
+    let voice: String
+    let rateString: String
+}
+
+private final class EngineLifecycleGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var shutDown = false
+    private var activeDocumentID = UUID()
+    private var prefetchEpoch: UInt64 = 0
+
+    func beginDocument(_ id: UUID) -> UInt64 {
+        lock.lock()
+        activeDocumentID = id
+        prefetchEpoch &+= 1
+        let epoch = prefetchEpoch
+        lock.unlock()
+        return epoch
+    }
+
+    @discardableResult
+    func bumpPrefetchEpoch() -> UInt64 {
+        lock.lock()
+        prefetchEpoch &+= 1
+        let epoch = prefetchEpoch
+        lock.unlock()
+        return epoch
+    }
+
+    var currentPrefetchEpoch: UInt64 {
+        lock.lock()
+        let epoch = prefetchEpoch
+        lock.unlock()
+        return epoch
+    }
+
+    func markShutDown() {
+        lock.lock()
+        shutDown = true
+        prefetchEpoch &+= 1
+        lock.unlock()
+    }
+
+    func isValid(documentID: UUID, requiredPrefetchEpoch: UInt64? = nil) -> Bool {
+        lock.lock()
+        let docOK = !shutDown && activeDocumentID == documentID
+        let epochOK = requiredPrefetchEpoch.map { $0 == prefetchEpoch } ?? true
+        lock.unlock()
+        return docOK && epochOK
+    }
+}
+
+private struct PreparedAudio {
+    let documentID: UUID
+    let segmentIndex: Int
+    let voice: String
+    let url: URL
+    let synthesizedSpeed: Double
+    let player: AVAudioPlayer
+}
+
+@MainActor
+final class TTSEngine: NSObject, AVAudioPlayerDelegate {
+    var onStateChange: ((PlaybackState) -> Void)?
+
+    private(set) var config: AppConfig
+    private(set) var document: SegmentedDocument?
+    private(set) var state: PlaybackState = .idle {
+        didSet {
+            if oldValue != state {
+                onStateChange?(state)
+            }
+        }
+    }
+
+    private var documentID = UUID()
+    private var playbackGeneration = 0
+    private var currentIndex = 0
+    private var currentPlayer: AVAudioPlayer?
+    private var currentPlayerSynthesizedSpeed: Double = 1.0
+    private var preparedNext: PreparedAudio?
+    private var pendingJumpTask: Task<Void, Never>?
+
+    private let tempRoot: URL
+    private let injectedProvider: TTSProvider?
+    private let persistConfig: Bool
+    private var provider: TTSProvider
+    private let priorityRegistry = CancellationRegistry()
+    private let prefetchRegistry = CancellationRegistry()
+    private let lifecycle = EngineLifecycleGuard()
+
+    private var audioCache: [CacheKey: URL] = [:]
+    private var inFlightKeys: Set<CacheKey> = []
+    private var prefetchInFlightKeys: Set<CacheKey> = []
+    private var inFlightWaiters: [CacheKey: [@MainActor (Result<URL, Error>) -> Void]] = [:]
+
+    private let priorityQueue = DispatchQueue(label: "io.readpop.tts.priority", qos: .userInitiated)
+    private let prefetchQueue = DispatchQueue(label: "io.readpop.tts.prefetch", qos: .utility, attributes: .concurrent)
+    private let prefetchSemaphore = DispatchSemaphore(value: 3)
+
+    init(
+        config: AppConfig,
+        provider: TTSProvider? = nil,
+        tempRoot: URL? = nil,
+        persistConfig: Bool = true
+    ) {
+        self.config = config
+        self.injectedProvider = provider
+        self.persistConfig = persistConfig
+        self.provider = provider ?? TTSProviderFactory.makeProvider(for: config)
+        self.tempRoot = tempRoot ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "readpop_ui_\(ProcessInfo.processInfo.processIdentifier)_\(UUID().uuidString.prefix(6))",
+                isDirectory: true
+            )
+        super.init()
+        try? FileManager.default.createDirectory(at: self.tempRoot, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Public Controls
+
+    @discardableResult
+    func reloadConfig(_ newConfig: AppConfig? = nil) -> Bool {
+        let updated = newConfig ?? AppConfig.load()
+        guard updated != config else { return false }
+
+        let providerChanged =
+            updated.provider != config.provider ||
+            updated.edgeTtsBin != config.edgeTtsBin ||
+            updated.openaiCompatible != config.openaiCompatible ||
+            updated.command != config.command
+
+        config = updated
+        if providerChanged && injectedProvider == nil {
+            provider = TTSProviderFactory.makeProvider(for: updated)
+            preparedNext = nil
+            clearTempCache()
+        }
+        return true
+    }
+
+    func load(document: SegmentedDocument) {
+        stopPlaybackInternal(terminateSynthesis: true)
+        clearTempCache()
+
+        self.document = document
+        let newDocID = UUID()
+        self.documentID = newDocID
+        _ = self.lifecycle.beginDocument(newDocID)
+        self.currentIndex = 0
+
+        guard !document.segments.isEmpty else {
+            state = .idle
+            return
+        }
+        playSegment(at: 0)
+    }
+
+    func togglePlayPause() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        pendingJumpTask?.cancel()
+        pendingJumpTask = nil
+
+        switch state {
+        case .playing(let idx):
+            currentPlayer?.pause()
+            state = .paused(idx)
+
+        case .buffering(let idx):
+            playbackGeneration += 1
+            state = .paused(idx)
+
+        case .paused(let idx):
+            if let player = currentPlayer {
+                applyLiveSpeed(to: player)
+                player.play()
+                state = .playing(idx)
+                schedulePrefetch(after: idx)
+                prepareNextPlayerIfReady()
+            } else {
+                playSegment(at: idx)
+            }
+
+        case .finished:
+            playSegment(at: 0)
+
+        case .error(let idx, _):
+            playSegment(at: idx)
+
+        case .idle:
+            playSegment(at: 0)
+        }
+    }
+
+    func jumpTo(index: Int, autoPlay: Bool = true, debounce: Bool = false) {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        let clamped = max(0, min(doc.segments.count - 1, index))
+        let previousIndex = currentIndex
+        currentIndex = clamped
+
+        pendingJumpTask?.cancel()
+        pendingJumpTask = nil
+
+        // Cancel stale background prefetch when jumping far ahead/back so all 3 slots serve the new target
+        if abs(clamped - previousIndex) > 3 {
+            cancelStalePrefetch()
+        }
+
+        guard autoPlay else {
+            stopPlaybackInternal(terminateSynthesis: false)
+            state = .paused(clamped)
+            schedulePrefetch(after: clamped - 1)
+            return
+        }
+
+        // If target is already playable from cache/preparedNext, start with 0ms latency even during stepping
+        if debounce && !hasPlayableCache(at: clamped) {
+            stopPlaybackInternal(terminateSynthesis: false)
+            playbackGeneration += 1
+            let gen = playbackGeneration
+            state = .buffering(clamped)
+            pendingJumpTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard let self, !Task.isCancelled, self.playbackGeneration == gen else { return }
+                self.pendingJumpTask = nil
+                self.playSegment(at: clamped)
+            }
+            return
+        }
+
+        playSegment(at: clamped)
+    }
+
+    func previousSentence() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        if let player = currentPlayer, player.currentTime > 1.8, currentIndex > 0 {
+            player.currentTime = 0
+            if case .paused(let idx) = state {
+                player.play()
+                state = .playing(idx)
+            }
+            return
+        }
+        let target = max(0, currentIndex - 1)
+        jumpTo(index: target, autoPlay: true, debounce: true)
+    }
+
+    func nextSentence() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        let target = min(doc.segments.count - 1, currentIndex + 1)
+        jumpTo(index: target, autoPlay: true, debounce: true)
+    }
+
+    func previousParagraph() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        let curPara = doc.segments[currentIndex].paragraphIndex
+        if let firstOfCur = doc.segments.firstIndex(where: { $0.paragraphIndex == curPara }),
+           firstOfCur < currentIndex {
+            jumpTo(index: firstOfCur, autoPlay: true, debounce: true)
+        } else if curPara > 0,
+                  let firstOfPrev = doc.segments.firstIndex(where: { $0.paragraphIndex == curPara - 1 }) {
+            jumpTo(index: firstOfPrev, autoPlay: true, debounce: true)
+        } else {
+            jumpTo(index: 0, autoPlay: true, debounce: true)
+        }
+    }
+
+    func nextParagraph() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        let curPara = doc.segments[currentIndex].paragraphIndex
+        if let firstOfNext = doc.segments.firstIndex(where: { $0.paragraphIndex > curPara }) {
+            jumpTo(index: firstOfNext, autoPlay: true, debounce: true)
+        }
+    }
+
+    func setSpeed(_ speed: Double) {
+        let clamped = AppConfig.clampSpeed(speed)
+        guard abs(clamped - config.speed) > 0.001 else { return }
+        config.speed = clamped
+        if persistConfig {
+            config.save()
+        }
+
+        if let player = currentPlayer {
+            applyLiveSpeed(to: player)
+        }
+        if let active = state.activeIndex {
+            schedulePrefetch(after: active)
+            prepareNextPlayerIfReady()
+        }
+    }
+
+    func setVoice(_ voiceID: String) {
+        guard voiceID != config.voice else { return }
+        config.voice = voiceID
+        if persistConfig {
+            config.save()
+        }
+
+        // Immediately cancel obsolete prefetch for the previous voice so concurrency slots serve the new voice
+        cancelStalePrefetch()
+        preparedNext = nil
+
+        guard let active = state.activeIndex else { return }
+        if state.isPlayingOrBuffering {
+            playSegment(at: active)
+        } else {
+            currentPlayer?.stop()
+            currentPlayer = nil
+            schedulePrefetch(after: active - 1)
+        }
+    }
+
+    func updateFontSize(_ size: Double) {
+        config.fontSize = max(12.0, min(28.0, size))
+        if persistConfig {
+            config.save()
+        }
+    }
+
+    func updateAlwaysOnTop(_ pinned: Bool) {
+        config.alwaysOnTop = pinned
+        if persistConfig {
+            config.save()
+        }
+    }
+
+    func updateLanguage(_ preference: String) {
+        let normalized = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty, normalized != config.language else { return }
+        config.language = normalized
+        if persistConfig {
+            config.save()
+        }
+    }
+
+    func retryCurrent() {
+        guard let doc = document, !doc.segments.isEmpty else { return }
+        let idx = state.activeIndex ?? currentIndex
+        playSegment(at: max(0, min(doc.segments.count - 1, idx)))
+    }
+
+    func shutdown() {
+        lifecycle.markShutDown()
+        stopPlaybackInternal(terminateSynthesis: true)
+        clearTempCache()
+        try? FileManager.default.removeItem(at: tempRoot)
+    }
+
+    // MARK: - Internal Playback
+
+    private func playSegment(at index: Int) {
+        guard let doc = document, index >= 0, index < doc.segments.count else {
+            state = .finished
+            return
+        }
+
+        let seg = doc.segments[index]
+        if seg.text.rangeOfCharacter(from: .alphanumerics) == nil {
+            if index + 1 < doc.segments.count {
+                playSegment(at: index + 1)
+            } else {
+                state = .finished
+            }
+            return
+        }
+
+        stopPlaybackInternal(terminateSynthesis: false)
+        currentIndex = index
+        playbackGeneration += 1
+        let gen = playbackGeneration
+
+        let voice = config.voice
+        let speed = config.speed
+        let rateStr = AppConfig.rateString(forSpeed: speed)
+        let key = CacheKey(
+            documentID: documentID,
+            segmentIndex: index,
+            provider: config.provider,
+            voice: voice,
+            rateString: rateStr
+        )
+
+        if let prepared = preparedNext,
+           prepared.documentID == documentID,
+           prepared.segmentIndex == index,
+           prepared.voice == voice,
+           prepared.synthesizedSpeed > 0,
+           (0.5...2.0).contains(speed / prepared.synthesizedSpeed) {
+            preparedNext = nil
+            startPreparedAudioPlayer(prepared.player, index: index, synthesizedSpeed: prepared.synthesizedSpeed)
+            schedulePrefetch(after: index)
+            prepareNextPlayerIfReady()
+            return
+        }
+
+        if let cachedURL = audioCache[key], FileManager.default.fileExists(atPath: cachedURL.path) {
+            startAudioPlayer(url: cachedURL, index: index, synthesizedSpeed: speed)
+            schedulePrefetch(after: index)
+            prepareNextPlayerIfReady()
+            return
+        }
+
+        // Reuse already-synthesized audio for this sentence at a nearby speed via AVAudioPlayer.rate
+        // so switching speed mid-read transitions with zero buffering stall.
+        if let reusable = findReusableCachedAudio(
+            segmentIndex: index,
+            provider: config.provider,
+            voice: voice,
+            targetSpeed: speed,
+            ratioBounds: 0.5...2.0
+        ) {
+            startAudioPlayer(url: reusable.url, index: index, synthesizedSpeed: reusable.synthesizedSpeed)
+            schedulePrefetch(after: index)
+            prepareNextPlayerIfReady()
+            return
+        }
+
+        state = .buffering(index)
+        schedulePrefetch(after: index)
+
+        synthesizeSegment(
+            key: key,
+            text: seg.text,
+            speed: speed,
+            highPriority: true,
+            retryOnce: true
+        ) { [weak self] result in
+            guard let self else { return }
+            guard self.playbackGeneration == gen, self.documentID == key.documentID else { return }
+
+            switch result {
+            case .success(let url):
+                self.startAudioPlayer(url: url, index: index, synthesizedSpeed: speed)
+                self.schedulePrefetch(after: index)
+                self.prepareNextPlayerIfReady()
+            case .failure(let err):
+                if case TTSError.cancelled = err { return }
+                let lang = self.config.resolvedLanguage
+                let message: String
+                if let ttsErr = err as? TTSError {
+                    message = ttsErr.localizedDescription(for: lang)
+                } else {
+                    message = err.localizedDescription
+                }
+                self.state = .error(index, message)
+            }
+        }
+    }
+
+    private func startPreparedAudioPlayer(_ player: AVAudioPlayer, index: Int, synthesizedSpeed: Double) {
+        player.delegate = self
+        player.enableRate = true
+        self.currentPlayerSynthesizedSpeed = synthesizedSpeed
+        applyLiveSpeed(to: player)
+        player.play()
+        self.currentPlayer = player
+        self.state = .playing(index)
+    }
+
+    private func startAudioPlayer(url: URL, index: Int, synthesizedSpeed: Double) {
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.delegate = self
+            player.enableRate = true
+            self.currentPlayerSynthesizedSpeed = synthesizedSpeed
+            applyLiveSpeed(to: player)
+            player.prepareToPlay()
+            player.play()
+            self.currentPlayer = player
+            self.state = .playing(index)
+        } catch {
+            let msg = TTSError.playbackFailed(error.localizedDescription)
+                .localizedDescription(for: config.resolvedLanguage)
+            self.state = .error(index, msg)
+        }
+    }
+
+    private func nextSpeakableIndex(after index: Int) -> Int? {
+        guard let doc = document else { return nil }
+        var idx = index + 1
+        while idx < doc.segments.count {
+            if doc.segments[idx].text.rangeOfCharacter(from: .alphanumerics) != nil {
+                return idx
+            }
+            idx += 1
+        }
+        return nil
+    }
+
+    private func hasPlayableCache(at index: Int) -> Bool {
+        let voice = config.voice
+        let speed = config.speed
+        if let prepared = preparedNext,
+           prepared.documentID == documentID,
+           prepared.segmentIndex == index,
+           prepared.voice == voice,
+           prepared.synthesizedSpeed > 0,
+           (0.5...2.0).contains(speed / prepared.synthesizedSpeed) {
+            return true
+        }
+        let key = CacheKey(
+            documentID: documentID,
+            segmentIndex: index,
+            provider: config.provider,
+            voice: voice,
+            rateString: AppConfig.rateString(forSpeed: speed)
+        )
+        if let url = audioCache[key], FileManager.default.fileExists(atPath: url.path) {
+            return true
+        }
+        return findReusableCachedAudio(
+            segmentIndex: index,
+            provider: config.provider,
+            voice: voice,
+            targetSpeed: speed,
+            ratioBounds: 0.5...2.0
+        ) != nil
+    }
+
+    private func prepareNextPlayerIfReady() {
+        guard let nextIdx = nextSpeakableIndex(after: currentIndex) else {
+            preparedNext = nil
+            return
+        }
+        let voice = config.voice
+        let speed = config.speed
+
+        if let existing = preparedNext,
+           existing.documentID == documentID,
+           existing.segmentIndex == nextIdx,
+           existing.voice == voice,
+           existing.synthesizedSpeed > 0,
+           (0.5...2.0).contains(speed / existing.synthesizedSpeed) {
+            return
+        }
+
+        let exactKey = CacheKey(
+            documentID: documentID,
+            segmentIndex: nextIdx,
+            provider: config.provider,
+            voice: voice,
+            rateString: AppConfig.rateString(forSpeed: speed)
+        )
+
+        let candidate: (url: URL, synthesizedSpeed: Double)?
+        if let exactURL = audioCache[exactKey], FileManager.default.fileExists(atPath: exactURL.path) {
+            candidate = (exactURL, speed)
+        } else {
+            candidate = findReusableCachedAudio(
+                segmentIndex: nextIdx,
+                provider: config.provider,
+                voice: voice,
+                targetSpeed: speed,
+                ratioBounds: 0.5...2.0
+            )
+        }
+
+        guard let candidate else {
+            preparedNext = nil
+            return
+        }
+        if let player = try? AVAudioPlayer(contentsOf: candidate.url) {
+            player.enableRate = true
+            player.prepareToPlay()
+            preparedNext = PreparedAudio(
+                documentID: documentID,
+                segmentIndex: nextIdx,
+                voice: voice,
+                url: candidate.url,
+                synthesizedSpeed: candidate.synthesizedSpeed,
+                player: player
+            )
+        }
+    }
+
+    private var prefetchLookaheadCount: Int {
+        config.speed >= 1.75 ? 5 : 3
+    }
+
+    private func applyLiveSpeed(to player: AVAudioPlayer) {
+        let ratio = config.speed / max(0.5, currentPlayerSynthesizedSpeed)
+        player.rate = Float(max(0.5, min(2.0, ratio)))
+    }
+
+    private func findReusableCachedAudio(
+        segmentIndex: Int,
+        provider: String,
+        voice: String,
+        targetSpeed: Double,
+        ratioBounds: ClosedRange<Double>
+    ) -> (url: URL, synthesizedSpeed: Double)? {
+        var best: (url: URL, synthesizedSpeed: Double, diff: Double)?
+        for (k, url) in audioCache {
+            guard k.documentID == documentID,
+                  k.segmentIndex == segmentIndex,
+                  k.provider == provider,
+                  k.voice == voice,
+                  let cachedSpeed = AppConfig.speedFromRate(k.rateString),
+                  cachedSpeed > 0,
+                  FileManager.default.fileExists(atPath: url.path) else {
+                continue
+            }
+            let ratio = targetSpeed / cachedSpeed
+            guard ratioBounds.contains(ratio) else { continue }
+            let diff = abs(cachedSpeed - targetSpeed)
+            if best == nil || diff < best!.diff {
+                best = (url, cachedSpeed, diff)
+            }
+        }
+        return best.map { ($0.url, $0.synthesizedSpeed) }
+    }
+
+    private func schedulePrefetch(after index: Int) {
+        guard let doc = document else { return }
+        let voice = config.voice
+        let speed = config.speed
+        let rateStr = AppConfig.rateString(forSpeed: speed)
+
+        let upper = min(doc.segments.count - 1, index + prefetchLookaheadCount)
+        guard index + 1 <= upper else { return }
+
+        for nextIdx in (index + 1)...upper {
+            let seg = doc.segments[nextIdx]
+            if seg.text.rangeOfCharacter(from: .alphanumerics) == nil { continue }
+            let key = CacheKey(
+                documentID: documentID,
+                segmentIndex: nextIdx,
+                provider: config.provider,
+                voice: voice,
+                rateString: rateStr
+            )
+            if audioCache[key] != nil || inFlightKeys.contains(key) { continue }
+            if findReusableCachedAudio(
+                segmentIndex: nextIdx,
+                provider: config.provider,
+                voice: voice,
+                targetSpeed: speed,
+                ratioBounds: 0.65...1.5
+            ) != nil {
+                continue
+            }
+            synthesizeSegment(
+                key: key,
+                text: seg.text,
+                speed: speed,
+                highPriority: false,
+                retryOnce: false,
+                completion: nil
+            )
+        }
+    }
+
+    private func synthesizeSegment(
+        key: CacheKey,
+        text: String,
+        speed: Double,
+        highPriority: Bool,
+        retryOnce: Bool,
+        completion: (@MainActor (Result<URL, Error>) -> Void)?
+    ) {
+        if let cached = audioCache[key], FileManager.default.fileExists(atPath: cached.path) {
+            completion?(.success(cached))
+            return
+        }
+
+        if inFlightKeys.contains(key) {
+            if let completion {
+                inFlightWaiters[key, default: []].append(completion)
+            }
+            return
+        }
+
+        inFlightKeys.insert(key)
+        if !highPriority {
+            prefetchInFlightKeys.insert(key)
+        }
+        if let completion {
+            inFlightWaiters[key, default: []].append(completion)
+        }
+
+        let ext = provider.audioFileExtension.isEmpty ? "mp3" : provider.audioFileExtension
+        let fileName = "\(key.documentID.uuidString.prefix(8))_\(key.segmentIndex)_\(abs(key.provider.hashValue))_\(abs(key.voice.hashValue))_\(abs(key.rateString.hashValue)).\(ext)"
+        let outURL = tempRoot.appendingPathComponent(fileName)
+        let provider = self.provider
+        let registry = highPriority ? self.priorityRegistry : self.prefetchRegistry
+        let lifecycle = self.lifecycle
+        let requiredPrefetchEpoch: UInt64? = highPriority ? nil : lifecycle.currentPrefetchEpoch
+        let semaphore = self.prefetchSemaphore
+        let language = config.resolvedLanguage
+
+        let request = TTSRequest(
+            text: text,
+            voice: key.voice,
+            speed: speed,
+            rateString: key.rateString,
+            outputURL: outURL
+        )
+
+        let work: @Sendable () -> Void = {
+            if !highPriority {
+                semaphore.wait()
+            }
+            defer {
+                if !highPriority {
+                    semaphore.signal()
+                }
+            }
+
+            guard lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.inFlightKeys.remove(key)
+                    self.prefetchInFlightKeys.remove(key)
+                    let waiters = self.inFlightWaiters.removeValue(forKey: key) ?? []
+                    for waiter in waiters {
+                        waiter(.failure(TTSError.cancelled))
+                    }
+                }
+                return
+            }
+
+            var lastError: Error?
+            let attempts = retryOnce ? 2 : 1
+            for attempt in 0..<attempts {
+                guard lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) else {
+                    lastError = TTSError.cancelled
+                    break
+                }
+                do {
+                    try provider.synthesize(
+                        request: request,
+                        registry: registry,
+                        language: language
+                    )
+                    lastError = nil
+                    break
+                } catch TTSError.cancelled {
+                    lastError = TTSError.cancelled
+                    break
+                } catch {
+                    lastError = error
+                    let isRetryable = (error as? TTSError)?.isRetryable ?? true
+                    if isRetryable && attempt + 1 < attempts && lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) {
+                        Thread.sleep(forTimeInterval: 0.35)
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            let finalError = lastError
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.inFlightKeys.remove(key)
+                self.prefetchInFlightKeys.remove(key)
+                let waiters = self.inFlightWaiters.removeValue(forKey: key) ?? []
+
+                if let finalError {
+                    try? FileManager.default.removeItem(at: outURL)
+                    // If a playback waiter joined a background prefetch that failed retryably,
+                    // immediately give it a single high-priority retry instead of failing silently.
+                    let isRetryable = (finalError as? TTSError)?.isRetryable ?? true
+                    if !highPriority && !waiters.isEmpty && isRetryable
+                        && self.documentID == key.documentID && lifecycle.isValid(documentID: key.documentID) {
+                        self.synthesizeSegment(
+                            key: key,
+                            text: text,
+                            speed: speed,
+                            highPriority: true,
+                            retryOnce: false
+                        ) { retryResult in
+                            for waiter in waiters {
+                                waiter(retryResult)
+                            }
+                        }
+                        return
+                    }
+                    for waiter in waiters {
+                        waiter(.failure(finalError))
+                    }
+                } else {
+                    if self.documentID == key.documentID && lifecycle.isValid(documentID: key.documentID) {
+                        self.audioCache[key] = outURL
+                        if self.nextSpeakableIndex(after: self.currentIndex) == key.segmentIndex {
+                            self.prepareNextPlayerIfReady()
+                        }
+                    } else {
+                        try? FileManager.default.removeItem(at: outURL)
+                    }
+                    for waiter in waiters {
+                        waiter(.success(outURL))
+                    }
+                }
+            }
+        }
+
+        if highPriority {
+            priorityQueue.async(execute: work)
+        } else {
+            prefetchQueue.async(execute: work)
+        }
+    }
+
+    private func cancelStalePrefetch() {
+        lifecycle.bumpPrefetchEpoch()
+        prefetchRegistry.cancelAll()
+        inFlightKeys.subtract(prefetchInFlightKeys)
+        prefetchInFlightKeys.removeAll()
+    }
+
+    private func stopPlaybackInternal(terminateSynthesis: Bool) {
+        pendingJumpTask?.cancel()
+        pendingJumpTask = nil
+        currentPlayer?.delegate = nil
+        currentPlayer?.stop()
+        currentPlayer = nil
+        if terminateSynthesis {
+            preparedNext = nil
+            playbackGeneration += 1
+            lifecycle.bumpPrefetchEpoch()
+            priorityRegistry.cancelAll()
+            prefetchRegistry.cancelAll()
+            inFlightKeys.removeAll()
+            prefetchInFlightKeys.removeAll()
+            let waiters = inFlightWaiters.values.flatMap { $0 }
+            inFlightWaiters.removeAll()
+            for waiter in waiters {
+                waiter(.failure(TTSError.cancelled))
+            }
+        }
+    }
+
+    private func clearTempCache() {
+        for url in audioCache.values {
+            try? FileManager.default.removeItem(at: url)
+        }
+        audioCache.removeAll()
+    }
+
+    // MARK: - AVAudioPlayerDelegate
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedPlayerID = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let current = self.currentPlayer, ObjectIdentifier(current) == finishedPlayerID else { return }
+            self.currentPlayer = nil
+
+            guard let doc = self.document else {
+                self.state = .idle
+                return
+            }
+            if self.currentIndex + 1 < doc.segments.count {
+                self.playSegment(at: self.currentIndex + 1)
+            } else {
+                self.state = .finished
+            }
+        }
+    }
+}

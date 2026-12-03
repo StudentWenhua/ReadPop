@@ -1,0 +1,300 @@
+import Foundation
+
+struct TextSegment: Equatable, Sendable {
+    let index: Int
+    let paragraphIndex: Int
+    let text: String
+    /// UTF-16 NSRange within `SegmentedDocument.displayText` for NSTextView highlighting.
+    let displayRange: NSRange
+}
+
+struct SegmentedDocument: Equatable, Sendable {
+    let rawHash: Int
+    let displayText: String
+    let segments: [TextSegment]
+}
+
+enum TextSegmenter {
+    private static let tableSeparatorPattern =
+        #"^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$"#
+
+    /// Lightly clean Markdown syntax while preserving prose, dialogue punctuation, and paragraph breaks.
+    static func cleanMarkdown(_ input: String) -> String {
+        var text = input.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        // Strip YAML frontmatter at top of Markdown files (single or multiple trailing newlines, or EOF)
+        text = replaceRegex(text, pattern: #"^---\n[\s\S]*?\n---(?:\n+|$)"#, with: "")
+
+        // Obsidian wikilinks [[target|display]] -> display, [[target]] -> target
+        text = replaceRegex(text, pattern: #"\[\[[^\]|]+\|([^\]]+)\]\]"#, with: "$1")
+        text = replaceRegex(text, pattern: #"\[\[([^\]]+)\]\]"#, with: "$1")
+
+        // Markdown images and links
+        text = replaceRegex(text, pattern: #"!\[([^\]]*)\]\([^)]+\)"#, with: "$1")
+        text = replaceRegex(text, pattern: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1")
+
+        // Fenced code markers (``` or ~~~)
+        text = replaceRegex(text, pattern: #"(?m)^[ \t]*(?:```|~~~)[^\n]*$"#, with: "")
+
+        // Markdown tables: strip separator rows and convert pipe-delimited rows cleanly
+        text = cleanMarkdownTables(text)
+
+        // Headings, blockquotes, unordered list markers
+        text = replaceRegex(text, pattern: #"(?m)^[ \t]*(?:#{1,6}|>+)[ \t]*"#, with: "")
+        text = replaceRegex(text, pattern: #"(?m)^[ \t]*[-*+][ \t]+"#, with: "")
+
+        // Inline emphasis/code markers
+        text = replaceRegex(text, pattern: #"[*_`~]+"#, with: "")
+
+        // Horizontal rules
+        text = replaceRegex(text, pattern: #"(?m)^[ \t]*[-=]{3,}[ \t]*$"#, with: "")
+
+        let lines = text
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.joined(separator: "\n")
+    }
+
+    static func segment(_ rawText: String) -> SegmentedDocument {
+        let cleaned = cleanMarkdown(rawText)
+        let paragraphs = cleaned
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var displayBuilder = ""
+        var segments: [TextSegment] = []
+        var utf16Offset = 0
+
+        for (pIdx, para) in paragraphs.enumerated() {
+            if pIdx > 0 {
+                displayBuilder.append("\n")
+                utf16Offset += 1
+            }
+
+            let rawSentences = splitParagraphIntoSentences(para)
+            let balanced = balanceSentences(rawSentences)
+
+            for s in balanced {
+                let len = s.utf16.count
+                let range = NSRange(location: utf16Offset, length: len)
+                segments.append(TextSegment(
+                    index: segments.count,
+                    paragraphIndex: pIdx,
+                    text: s,
+                    displayRange: range
+                ))
+                displayBuilder.append(s)
+                utf16Offset += len
+            }
+        }
+
+        return SegmentedDocument(
+            rawHash: rawText.hashValue,
+            displayText: displayBuilder,
+            segments: segments
+        )
+    }
+
+    // MARK: - Markdown Table Helper
+
+    private static func cleanMarkdownTables(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        guard let sepRegex = try? NSRegularExpression(pattern: tableSeparatorPattern, options: []) else {
+            return text
+        }
+
+        var isSeparator = Array(repeating: false, count: lines.count)
+        for (i, line) in lines.enumerated() {
+            let range = NSRange(location: 0, length: line.utf16.count)
+            if sepRegex.firstMatch(in: line, options: [], range: range) != nil {
+                isSeparator[i] = true
+            }
+        }
+
+        var isTableRow = Array(repeating: false, count: lines.count)
+        // Mark contiguous pipe-containing rows adjacent to any separator row
+        for i in lines.indices where isSeparator[i] {
+            var up = i - 1
+            while up >= 0 && lines[up].contains("|") && !isSeparator[up] {
+                isTableRow[up] = true
+                up -= 1
+            }
+            var down = i + 1
+            while down < lines.count && lines[down].contains("|") && !isSeparator[down] {
+                isTableRow[down] = true
+                down += 1
+            }
+        }
+        // Also mark standalone outer-pipe rows like "| Cell A | Cell B |"
+        for (i, line) in lines.enumerated() where !isSeparator[i] && !isTableRow[i] {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") && trimmed.count >= 2 {
+                isTableRow[i] = true
+            }
+        }
+
+        var outLines: [String] = []
+        outLines.reserveCapacity(lines.count)
+        for (i, line) in lines.enumerated() {
+            if isSeparator[i] {
+                continue
+            }
+            if isTableRow[i] {
+                let cells = line
+                    .split(separator: "|", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if !cells.isEmpty {
+                    outLines.append(cells.joined(separator: ", "))
+                }
+            } else {
+                outLines.append(line)
+            }
+        }
+        return outLines.joined(separator: "\n")
+    }
+
+    // MARK: - Sentence Splitting Helpers
+
+    private static let sentenceEnders: Set<Character> = [
+        "。", "！", "？", "!", "?", "…", "；"
+    ]
+    private static let closingQuotes: Set<Character> = [
+        "”", "’", "」", "』", "）", ")", "》", "»", "\"", "'", "】", "]"
+    ]
+    private static let softSplitChars: Set<Character> = [
+        "；", "，", ",", "：", "—"
+    ]
+
+    private static func isCJKCharacter(_ ch: Character) -> Bool {
+        for scalar in ch.unicodeScalars {
+            switch scalar.value {
+            case 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0x3400...0x4DBF, // CJK Extension A
+                 0x3000...0x303F, // CJK Punctuation
+                 0x3040...0x30FF, // Hiragana & Katakana
+                 0xAC00...0xD7AF, // Hangul
+                 0xFF00...0xFFEF: // Fullwidth forms
+                return true
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func isSentenceEndingPeriod(at i: Int, in chars: [Character]) -> Bool {
+        let n = chars.count
+        guard chars[i] == "." else { return false }
+        if i + 1 == n { return true }
+
+        let next = chars[i + 1]
+        if next == " " || isCJKCharacter(next) {
+            return true
+        }
+        if closingQuotes.contains(next) {
+            var k = i + 1
+            while k < n && closingQuotes.contains(chars[k]) {
+                k += 1
+            }
+            if k == n || chars[k] == " " || isCJKCharacter(chars[k]) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func splitParagraphIntoSentences(_ para: String) -> [String] {
+        let chars = Array(para)
+        let n = chars.count
+        guard n > 0 else { return [] }
+
+        var result: [String] = []
+        var start = 0
+        var i = 0
+
+        while i < n {
+            let ch = chars[i]
+            let isPeriod = isSentenceEndingPeriod(at: i, in: chars)
+            if sentenceEnders.contains(ch) || isPeriod {
+                while i + 1 < n && (sentenceEnders.contains(chars[i + 1]) || chars[i + 1] == ".") {
+                    i += 1
+                }
+                while i + 1 < n && closingQuotes.contains(chars[i + 1]) {
+                    i += 1
+                }
+                while i + 1 < n && chars[i + 1] == " " {
+                    i += 1
+                }
+                let piece = String(chars[start...i])
+                if !piece.trimmingCharacters(in: .whitespaces).isEmpty {
+                    result.append(piece)
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+
+        if start < n {
+            let tail = String(chars[start..<n])
+            if !tail.trimmingCharacters(in: .whitespaces).isEmpty {
+                result.append(tail)
+            }
+        }
+        return result
+    }
+
+    /// Merge short adjacent fragments within the same paragraph so high-speed playback stays gapless,
+    /// and soft-split overly long runs so highlighting remains granular.
+    private static func balanceSentences(_ sentences: [String]) -> [String] {
+        var expanded: [String] = []
+        for s in sentences {
+            expanded.append(contentsOf: softSplitIfLong(s, maxLen: 95))
+        }
+
+        var merged: [String] = []
+        for s in expanded {
+            if let last = merged.last,
+               (last.count < 22 || s.count < 22),
+               last.count + s.count <= 82 {
+                merged[merged.count - 1] = last + s
+            } else {
+                merged.append(s)
+            }
+        }
+        return merged
+    }
+
+    private static func softSplitIfLong(_ text: String, maxLen: Int) -> [String] {
+        guard text.count > maxLen else { return [text] }
+        let chars = Array(text)
+        let mid = chars.count / 2
+        var bestIdx: Int?
+        var bestDist = Int.max
+
+        for idx in 15..<(chars.count - 15) {
+            if softSplitChars.contains(chars[idx]) {
+                let dist = abs(idx - mid)
+                if dist < bestDist {
+                    bestDist = dist
+                    bestIdx = idx
+                }
+            }
+        }
+        guard let splitAt = bestIdx else { return [text] }
+        let left = String(chars[0...splitAt])
+        let right = String(chars[(splitAt + 1)...])
+        return softSplitIfLong(left, maxLen: maxLen) + softSplitIfLong(right, maxLen: maxLen)
+    }
+
+    private static func replaceRegex(_ text: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+            return text
+        }
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
+}
