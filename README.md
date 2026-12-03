@@ -143,6 +143,7 @@ readpop --version                             # Print version
 | `Control + S` *(global)* | Open & read selection / switch to new selection / toggle pause on same text |
 | `Space` | Pause / Resume |
 | Click any sentence | Jump immediately to that sentence |
+| Drag / Double-click + `⌘C` | Select text and copy (`⌘C` with no selection copies current sentence; `⌘A` selects all) |
 | `←` / `→` | Previous sentence (restarts current if >1.8s elapsed) / Next sentence |
 | `↑` / `↓` | Previous / Next paragraph |
 | `[` / `]` | Decrease / Increase speed (`0.5×` – `3.0×`, step `0.25×`) |

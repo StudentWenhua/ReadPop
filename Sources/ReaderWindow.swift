@@ -168,6 +168,7 @@ private final class PlayPauseButton: NSButton {
 @MainActor
 private final class ReaderTextView: NSTextView {
     var onClickSegment: ((Int) -> Void)?
+    var onKeyAction: ((NSEvent) -> Bool)?
     private var segments: [TextSegment] = []
     private var hoverTrackingArea: NSTrackingArea?
     private var hoveredSegmentIndex: Int? {
@@ -217,25 +218,28 @@ private final class ReaderTextView: NSTextView {
     }
 
     override func drawBackground(in rect: NSRect) {
-        super.drawBackground(in: rect)
-        guard let layoutManager, let textContainer else { return }
+        if let layoutManager, let textContainer {
+            let isDark = isDarkAppearance
 
-        let isDark = isDarkAppearance
+            if selectedRange().length == 0,
+               let hoverIdx = hoveredSegmentIndex,
+               hoverIdx >= 0,
+               hoverIdx < segments.count {
+                let hoverRange = segments[hoverIdx].displayRange
+                if hoverRange != activeRange {
+                    let hoverColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.08 : 0.055)
+                    drawPill(for: hoverRange, color: hoverColor, layoutManager: layoutManager, textContainer: textContainer)
+                }
+            }
 
-        if let hoverIdx = hoveredSegmentIndex,
-           hoverIdx >= 0,
-           hoverIdx < segments.count {
-            let hoverRange = segments[hoverIdx].displayRange
-            if hoverRange != activeRange {
-                let hoverColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.08 : 0.055)
-                drawPill(for: hoverRange, color: hoverColor, layoutManager: layoutManager, textContainer: textContainer)
+            if let activeRange {
+                let activeColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.28 : 0.14)
+                drawPill(for: activeRange, color: activeColor, layoutManager: layoutManager, textContainer: textContainer)
             }
         }
 
-        if let activeRange {
-            let activeColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.28 : 0.14)
-            drawPill(for: activeRange, color: activeColor, layoutManager: layoutManager, textContainer: textContainer)
-        }
+        // Draw native text selection highlight above sentence pills so drag-selection stays crisp.
+        super.drawBackground(in: rect)
     }
 
     private func drawPill(
@@ -311,14 +315,31 @@ private final class ReaderTextView: NSTextView {
         self.hoveredSegmentIndex = nil
     }
 
-    override func resetCursorRects() {
-        discardCursorRects()
-        addCursorRect(visibleRect, cursor: .pointingHand)
+    override func keyDown(with event: NSEvent) {
+        if let handler = onKeyAction, handler(event) {
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
+        let hadSelectionBefore = selectedRange().length > 0
+        let downLocation = event.locationInWindow
+
+        super.mouseDown(with: event)
+
+        // Preserve text selection on drag, double-click, triple-click, or click-to-deselect.
+        if selectedRange().length > 0 || event.clickCount > 1 || hadSelectionBefore {
+            needsDisplay = true
+            return
+        }
+        if let upLocation = NSApp.currentEvent?.locationInWindow,
+           hypot(upLocation.x - downLocation.x, upLocation.y - downLocation.y) > 4.0 {
+            return
+        }
+
         guard !segments.isEmpty else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        let point = convert(downLocation, from: nil)
         let charIdx = characterIndexForInsertion(at: point)
         if let seg = segments.first(where: { NSLocationInRange(charIdx, $0.displayRange) }) {
             onClickSegment?(seg.index)
@@ -602,7 +623,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         scrollView.borderType = .noBorder
 
         textView.isEditable = false
-        textView.isSelectable = false
+        textView.isSelectable = true
         textView.drawsBackground = false
         textView.isRichText = true
         textView.textContainerInset = NSSize(width: 24, height: 20)
@@ -812,6 +833,9 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             self?.lastManualScrollTime = .distantPast
             self?.engine.jumpTo(index: index, autoPlay: true)
         }
+        textView.onKeyAction = { [weak self] event in
+            self?.handleKeyDown(event) ?? false
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -990,30 +1014,54 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             finished ? nil : doc.segments[index].displayRange
         }
 
-        let attributed = NSMutableAttributedString(
-            string: doc.displayText,
-            attributes: [
+        let fullRange = NSRange(location: 0, length: (doc.displayText as NSString).length)
+        if let storage = textView.textStorage, storage.string == doc.displayText {
+            // Update attributes in-place so active text selection survives sentence transitions.
+            storage.beginEditing()
+            storage.setAttributes([
                 .font: font,
                 .paragraphStyle: paraStyle,
                 .foregroundColor: baseColor,
-            ]
-        )
-
-        if let active = activeIndex, !finished {
-            for seg in doc.segments {
-                if seg.index < active {
-                    attributed.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
-                } else if seg.index == active {
-                    attributed.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+            ], range: fullRange)
+            if let active = activeIndex, !finished {
+                for seg in doc.segments {
+                    if seg.index < active {
+                        storage.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
+                    } else if seg.index == active {
+                        storage.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+                    }
                 }
             }
-        }
+            storage.endEditing()
+            textView.needsDisplay = true
+        } else {
+            let attributed = NSMutableAttributedString(
+                string: doc.displayText,
+                attributes: [
+                    .font: font,
+                    .paragraphStyle: paraStyle,
+                    .foregroundColor: baseColor,
+                ]
+            )
 
-        textView.textStorage?.setAttributedString(attributed)
+            if let active = activeIndex, !finished {
+                for seg in doc.segments {
+                    if seg.index < active {
+                        attributed.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
+                    } else if seg.index == active {
+                        attributed.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+                    }
+                }
+            }
+
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.textStorage?.setAttributedString(attributed)
+        }
     }
 
     private func scrollToSegmentIfAppropriate(_ index: Int) {
         guard let doc = currentDoc, index >= 0, index < doc.segments.count else { return }
+        guard textView.selectedRange().length == 0 else { return }
         guard Date().timeIntervalSince(lastManualScrollTime) > 3.0 else { return }
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
@@ -1251,11 +1299,35 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Keyboard Shortcuts
 
+    private func copySelectionOrCurrentSentence() {
+        if textView.selectedRange().length > 0 {
+            textView.copy(nil)
+            return
+        }
+        guard let doc = currentDoc else { return }
+        let fallbackText: String
+        if let active = engine.state.activeIndex, active >= 0, active < doc.segments.count {
+            fallbackText = doc.segments[active].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            fallbackText = doc.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !fallbackText.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(fallbackText, forType: .string)
+    }
+
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if mods.contains(.command) {
             switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c":
+                copySelectionOrCurrentSentence()
+                return true
+            case "a":
+                textView.selectAll(nil)
+                return true
             case "w", "q":
                 onClose()
                 return true
