@@ -145,6 +145,58 @@ struct L10n: Sendable {
         }
     }
 
+    private static func formatCount(_ count: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: NSNumber(value: count)) ?? "\(count)"
+    }
+
+    func wordCount(_ count: Int) -> String {
+        let n = Self.formatCount(count)
+        switch language {
+        case .en: return "\(n) \(count == 1 ? "word" : "words")"
+        case .zhHans: return "\(n) 字"
+        case .zhHant: return "\(n) 字"
+        case .ja: return "\(n) 文字"
+        case .ko: return "\(n)자"
+        case .es: return "\(n) \(count == 1 ? "palabra" : "palabras")"
+        case .fr: return "\(n) \(count == 1 ? "mot" : "mots")"
+        case .de: return "\(n) \(count == 1 ? "Wort" : "Wörter")"
+        }
+    }
+
+    func selectedWordCount(selected: Int, total: Int) -> String {
+        let sel = Self.formatCount(selected)
+        let tot = Self.formatCount(total)
+        switch language {
+        case .en: return "\(sel) / \(tot) selected"
+        case .zhHans: return "已选 \(sel) / \(tot) 字"
+        case .zhHant: return "已選 \(sel) / \(tot) 字"
+        case .ja: return "選択 \(sel) / \(tot) 文字"
+        case .ko: return "선택 \(sel) / \(tot)자"
+        case .es: return "\(sel) / \(tot) sel."
+        case .fr: return "\(sel) / \(tot) sél."
+        case .de: return "\(sel) / \(tot) gewählt"
+        }
+    }
+
+    func documentStatsTooltip(words: Int, characters: Int, sentences: Int) -> String {
+        let w = wordCount(words)
+        let c = Self.formatCount(characters)
+        let s = Self.formatCount(sentences)
+        switch language {
+        case .en: return "\(w) · \(c) chars · \(s) \(sentences == 1 ? "sentence" : "sentences")"
+        case .zhHans: return "\(w) · \(c) 字符 · \(s) 句"
+        case .zhHant: return "\(w) · \(c) 字元 · \(s) 句"
+        case .ja: return "\(w) · \(c) 文字(記号含む) · \(s) 文"
+        case .ko: return "\(w) · \(c)자(기호 포함) · \(s)문장"
+        case .es: return "\(w) · \(c) car. · \(s) \(sentences == 1 ? "frase" : "frases")"
+        case .fr: return "\(w) · \(c) car. · \(s) \(sentences == 1 ? "phrase" : "phrases")"
+        case .de: return "\(w) · \(c) Zeichen · \(s) \(sentences == 1 ? "Satz" : "Sätze")"
+        }
+    }
+
     var retry: String {
         switch language {
         case .en: return "Retry"

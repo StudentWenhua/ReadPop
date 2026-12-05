@@ -20,8 +20,8 @@ fi
 
 echo "[1/4] Checking native Swift CLI (--version & --help)..."
 VERSION_OUT="$("$LAUNCHER" --version)"
-if [[ "$VERSION_OUT" != "ReadPop 0.2.3" ]]; then
-    echo "FAIL: expected 'ReadPop 0.2.3', got '$VERSION_OUT'" >&2
+if [[ "$VERSION_OUT" != "ReadPop 0.2.4" ]]; then
+    echo "FAIL: expected 'ReadPop 0.2.4', got '$VERSION_OUT'" >&2
     exit 1
 fi
 "$LAUNCHER" --help >/dev/null

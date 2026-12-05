@@ -844,6 +844,13 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             object: scrollView
         )
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSelectionDidChange),
+            name: NSTextView.didChangeSelectionNotification,
+            object: textView
+        )
+
         playPauseButton.target = self
         playPauseButton.action = #selector(onPlayPause)
 
@@ -927,7 +934,6 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     private func handleStateChange(_ state: PlaybackState) {
         let total = currentDoc?.segments.count ?? 0
-        let strings = l10n
         stopBufferingPulse()
         retryButton.isHidden = true
 
@@ -938,40 +944,81 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
         switch state {
         case .idle:
-            metaLabel.stringValue = ""
             playPauseButton.setPlaying(false)
             updateProgress(current: 0, total: total)
 
         case .buffering(let idx):
             startBufferingPulse()
-            metaLabel.stringValue = "\(idx + 1) / \(total) · \(strings.buffering)"
             playPauseButton.setPlaying(true)
             updateHighlightAndScroll(activeIndex: idx, finished: false)
             updateProgress(current: idx + 1, total: total)
 
         case .playing(let idx):
-            metaLabel.stringValue = "\(idx + 1) / \(total)"
             playPauseButton.setPlaying(true)
             updateHighlightAndScroll(activeIndex: idx, finished: false)
             updateProgress(current: idx + 1, total: total)
 
         case .paused(let idx):
-            metaLabel.stringValue = "\(idx + 1) / \(total) · \(strings.paused)"
             playPauseButton.setPlaying(false)
             updateHighlightAndScroll(activeIndex: idx, finished: false)
             updateProgress(current: idx + 1, total: total)
 
         case .finished:
-            metaLabel.stringValue = strings.finished(count: total)
             playPauseButton.setPlaying(false)
             renderTextAttributes(activeIndex: nil, finished: true)
             updateProgress(current: total, total: total)
 
-        case .error(let idx, let msg):
-            metaLabel.stringValue = msg
+        case .error(let idx, _):
             retryButton.isHidden = false
             playPauseButton.setPlaying(false)
             updateHighlightAndScroll(activeIndex: idx, finished: false)
+        }
+
+        updateMetaLabel()
+    }
+
+    private func updateMetaLabel() {
+        let strings = l10n
+        guard let doc = currentDoc else {
+            metaLabel.stringValue = ""
+            metaLabel.toolTip = nil
+            return
+        }
+
+        let total = doc.segments.count
+        let totalWords = doc.wordCount
+        metaLabel.toolTip = strings.documentStatsTooltip(
+            words: totalWords,
+            characters: doc.characterCount,
+            sentences: total
+        )
+
+        let selRange = textView.selectedRange()
+        if selRange.length > 0,
+           let storage = textView.textStorage,
+           NSMaxRange(selRange) <= storage.length {
+            let selectedText = (storage.string as NSString).substring(with: selRange)
+            let selectedWords = TextSegmenter.wordCount(selectedText)
+            if selectedWords > 0 {
+                metaLabel.stringValue = strings.selectedWordCount(selected: selectedWords, total: totalWords)
+                return
+            }
+        }
+
+        let wordsSuffix = totalWords > 0 ? " · \(strings.wordCount(totalWords))" : ""
+        switch engine.state {
+        case .idle:
+            metaLabel.stringValue = ""
+        case .buffering(let idx):
+            metaLabel.stringValue = "\(idx + 1) / \(total) · \(strings.buffering)"
+        case .playing(let idx):
+            metaLabel.stringValue = "\(idx + 1) / \(total)\(wordsSuffix)"
+        case .paused(let idx):
+            metaLabel.stringValue = "\(idx + 1) / \(total) · \(strings.paused)\(wordsSuffix)"
+        case .finished:
+            metaLabel.stringValue = "\(strings.finished(count: total))\(wordsSuffix)"
+        case .error(_, let msg):
+            metaLabel.stringValue = msg
         }
     }
 
@@ -1152,6 +1199,10 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     @objc private func handleUserScroll() {
         lastManualScrollTime = Date()
+    }
+
+    @objc private func handleSelectionDidChange() {
+        updateMetaLabel()
     }
 
     @objc private func onPlayPause() {

@@ -12,6 +12,22 @@ struct SegmentedDocument: Equatable, Sendable {
     let rawHash: Int
     let displayText: String
     let segments: [TextSegment]
+    let wordCount: Int
+    let characterCount: Int
+
+    init(
+        rawHash: Int,
+        displayText: String,
+        segments: [TextSegment],
+        wordCount: Int? = nil,
+        characterCount: Int? = nil
+    ) {
+        self.rawHash = rawHash
+        self.displayText = displayText
+        self.segments = segments
+        self.wordCount = wordCount ?? TextSegmenter.wordCount(displayText)
+        self.characterCount = characterCount ?? TextSegmenter.nonWhitespaceCharacterCount(displayText)
+    }
 }
 
 enum TextSegmenter {
@@ -168,6 +184,56 @@ enum TextSegmenter {
     private static let softSplitChars: Set<Character> = [
         "；", "，", ",", "：", "—"
     ]
+
+    /// Counts words across CJK and Latin scripts: each CJK ideograph / Kana / Hangul character
+    /// counts as 1, and each contiguous alphanumeric Latin/digit token counts as 1.
+    static func wordCount(_ text: String) -> Int {
+        var count = 0
+        var inLatinWord = false
+
+        for scalar in text.unicodeScalars {
+            if isCJKWordScalar(scalar) {
+                inLatinWord = false
+                count += 1
+            } else if CharacterSet.alphanumerics.contains(scalar) {
+                if !inLatinWord {
+                    count += 1
+                    inLatinWord = true
+                }
+            } else if inLatinWord && (scalar.value == 0x27 || scalar.value == 0x2019) {
+                // Keep contractions like "don't" as a single word.
+                continue
+            } else {
+                inLatinWord = false
+            }
+        }
+        return count
+    }
+
+    static func nonWhitespaceCharacterCount(_ text: String) -> Int {
+        text.reduce(into: 0) { acc, ch in
+            if !ch.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) }) {
+                acc += 1
+            }
+        }
+    }
+
+    private static func isCJKWordScalar(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x3400...0x4DBF,   // CJK Extension A
+             0x4E00...0x9FFF,   // CJK Unified Ideographs
+             0xF900...0xFAFF,   // CJK Compatibility Ideographs
+             0x20000...0x2EBEF, // CJK Extensions B–F
+             0x3040...0x309F,   // Hiragana
+             0x30A0...0x30FF,   // Katakana
+             0x31F0...0x31FF,   // Katakana Phonetic Extensions
+             0x1100...0x11FF,   // Hangul Jamo
+             0xAC00...0xD7AF:   // Hangul Syllables
+            return true
+        default:
+            return false
+        }
+    }
 
     private static func isCJKCharacter(_ ch: Character) -> Bool {
         for scalar in ch.unicodeScalars {

@@ -434,6 +434,10 @@ enum ReadPopUnitTests {
                     loc.paused,
                     loc.finished(count: 1),
                     loc.finished(count: 5),
+                    loc.wordCount(1),
+                    loc.wordCount(1280),
+                    loc.selectedWordCount(selected: 12, total: 1280),
+                    loc.documentStatsTooltip(words: 1280, characters: 1450, sentences: 18),
                     loc.retry,
                     loc.pinTooltip,
                     loc.pinnedTooltip,
@@ -812,6 +816,23 @@ enum ReadPopUnitTests {
             for seg in punctDoc.segments {
                 try expectEqual(nsDisplay.substring(with: seg.displayRange), seg.text)
             }
+            try expectEqual(punctDoc.wordCount, 0, "Pure punctuation should have 0 words")
+        }
+
+        await runner.run("CJK + Latin wordCount & SegmentedDocument counts") {
+            try expectEqual(TextSegmenter.wordCount("雨停的时候，书店刚好开门。"), 11)
+            try expectEqual(TextSegmenter.wordCount("ReadPop is a lightweight native macOS reader."), 7)
+            try expectEqual(TextSegmenter.wordCount("Don't stop reading in 2026!"), 5)
+            try expectEqual(TextSegmenter.wordCount("用 ReadPop 读 Obsidian 笔记很顺手。"), 9)
+            try expectEqual(TextSegmenter.wordCount("こんにちは世界"), 7)
+            try expectEqual(TextSegmenter.wordCount("안녕하세요 ReadPop"), 6)
+            try expectEqual(TextSegmenter.wordCount(""), 0)
+            try expectEqual(TextSegmenter.wordCount("   — … ！ "), 0)
+
+            let mdDoc = TextSegmenter.segment("## 标题\n\n整理 [[Obsidian]] 笔记，按 **Control + S** 朗读。")
+            // Cleaned: "标题" (2) + "整理" (2) + "Obsidian" (1) + "笔记" (2) + "按" (1) + "Control" (1) + "S" (1) + "朗读" (2) = 12
+            try expectEqual(mdDoc.wordCount, 12, "Word count should reflect cleaned prose without Markdown syntax")
+            try expect(mdDoc.characterCount >= mdDoc.wordCount)
         }
     }
 
