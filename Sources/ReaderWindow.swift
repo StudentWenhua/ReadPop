@@ -217,68 +217,140 @@ private final class ReaderTextView: NSTextView {
         needsDisplay = true
     }
 
+    override func setSelectedRanges(
+        _ ranges: [NSValue],
+        affinity: NSSelectionAffinity,
+        stillSelecting stillSelectingFlag: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
+        setNeedsDisplay(visibleRect)
+    }
+
     override func drawBackground(in rect: NSRect) {
         if let layoutManager, let textContainer {
             let isDark = isDarkAppearance
+            let hasSelection = selectedRange().length > 0
 
-            if selectedRange().length == 0,
+            if !hasSelection,
                let hoverIdx = hoveredSegmentIndex,
                hoverIdx >= 0,
                hoverIdx < segments.count {
                 let hoverRange = segments[hoverIdx].displayRange
                 if hoverRange != activeRange {
                     let hoverColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.08 : 0.055)
-                    drawPill(for: hoverRange, color: hoverColor, layoutManager: layoutManager, textContainer: textContainer)
+                    drawPill(
+                        for: hoverRange,
+                        color: hoverColor,
+                        hPad: 5.5,
+                        cornerRadius: 6.0,
+                        skipBlankLines: false,
+                        layoutManager: layoutManager,
+                        textContainer: textContainer
+                    )
                 }
             }
 
             if let activeRange {
-                let activeColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.28 : 0.14)
-                drawPill(for: activeRange, color: activeColor, layoutManager: layoutManager, textContainer: textContainer)
+                let activeColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.24 : 0.13)
+                drawPill(
+                    for: activeRange,
+                    color: activeColor,
+                    hPad: 5.5,
+                    cornerRadius: 6.0,
+                    skipBlankLines: false,
+                    layoutManager: layoutManager,
+                    textContainer: textContainer
+                )
+            }
+
+            if hasSelection {
+                let isKey = window?.isKeyWindow ?? true
+                let selectionColor: NSColor
+                if isKey {
+                    selectionColor = NSColor.controlAccentColor.withAlphaComponent(isDark ? 0.52 : 0.30)
+                } else {
+                    selectionColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.18 : 0.12)
+                }
+                for rangeValue in selectedRanges {
+                    let r = rangeValue.rangeValue
+                    guard r.length > 0 else { continue }
+                    drawPill(
+                        for: r,
+                        color: selectionColor,
+                        hPad: 1.5,
+                        cornerRadius: 4.0,
+                        skipBlankLines: true,
+                        layoutManager: layoutManager,
+                        textContainer: textContainer
+                    )
+                }
             }
         }
 
-        // Draw native text selection highlight above sentence pills so drag-selection stays crisp.
+        // Native selection background is set to .clear so our crisp per-line pills replace the
+        // chunky full-lineSpacing block and eliminate 1px subpixel ghost lines on transparent views.
         super.drawBackground(in: rect)
     }
 
     private func drawPill(
         for charRange: NSRange,
         color: NSColor,
+        hPad: CGFloat,
+        cornerRadius: CGFloat,
+        skipBlankLines: Bool,
         layoutManager: NSLayoutManager,
         textContainer: NSTextContainer
     ) {
+        let storageLen = textStorage?.length ?? 0
+        guard charRange.location >= 0, NSMaxRange(charRange) <= storageLen else { return }
         let glyphs = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         guard glyphs.length > 0 else { return }
 
         let origin = textContainerOrigin
-        // Use enumerateLineFragments so multi-line sentences (3+ wrapped lines) never get coalesced
-        // into a single tall rect that drops interior lines. Each visual line gets its own optically
-        // centered rounded pill based on the font's true typographic height (excluding lineSpacing).
+        // Use enumerateLineFragments so multi-line ranges never get coalesced into a single tall rect.
+        // Each visual line gets its own optically centered rounded pill bounded to the font's true
+        // typographic height (excluding inter-line spacing).
         let typographicHeight = layoutManager.defaultLineHeight(for: activeFont)
         let topPad: CGFloat = 1.5
         let bottomPad: CGFloat = 1.0
-        let hPad: CGFloat = 5.5
+        let nsText = textStorage?.string as NSString?
 
         color.setFill()
         layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, usedRect, _, lineGlyphRange, _ in
-            let segLineGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
+            var segLineGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
             guard segLineGlyphs.length > 0 else { return }
+
+            if skipBlankLines, let nsText {
+                var lineChars = layoutManager.characterRange(forGlyphRange: segLineGlyphs, actualGlyphRange: nil)
+                while lineChars.length > 0 {
+                    let last = nsText.character(at: NSMaxRange(lineChars) - 1)
+                    if last == 10 || last == 13 {
+                        lineChars.length -= 1
+                    } else {
+                        break
+                    }
+                }
+                guard lineChars.length > 0 else { return }
+                let trimmed = nsText.substring(with: lineChars).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                segLineGlyphs = layoutManager.glyphRange(forCharacterRange: lineChars, actualCharacterRange: nil)
+                guard segLineGlyphs.length > 0 else { return }
+            }
 
             let lineBox = layoutManager.boundingRect(forGlyphRange: segLineGlyphs, in: textContainer)
             guard lineBox.width > 0.5 else { return }
 
             let coreHeight = min(usedRect.height, typographicHeight)
-            let pillY = origin.y + usedRect.minY - topPad
-            let pillHeight = coreHeight + topPad + bottomPad
+            let pillY = floor((origin.y + usedRect.minY - topPad) * 2.0) / 2.0
+            let pillHeight = ceil((coreHeight + topPad + bottomPad) * 2.0) / 2.0
 
             let rawX = origin.x + lineBox.minX - hPad
-            let pillX = max(8.0, rawX)
+            let pillX = floor(max(8.0, rawX) * 2.0) / 2.0
             let extraLeft = (origin.x + lineBox.minX) - pillX
-            let pillWidth = lineBox.width + extraLeft + hPad
+            let pillWidth = ceil((lineBox.width + extraLeft + hPad) * 2.0) / 2.0
 
             let pill = NSRect(x: pillX, y: pillY, width: pillWidth, height: pillHeight)
-            NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: pill, xRadius: cornerRadius, yRadius: cornerRadius).fill()
         }
     }
 
@@ -624,6 +696,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
         textView.isEditable = false
         textView.isSelectable = true
+        textView.selectedTextAttributes = [.backgroundColor: NSColor.clear]
         textView.drawsBackground = false
         textView.isRichText = true
         textView.textContainerInset = NSSize(width: 24, height: 20)
@@ -1047,8 +1120,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         textView.activeFont = font
 
         let paraStyle = NSMutableParagraphStyle()
-        paraStyle.lineSpacing = currentFontSize * 0.52
-        paraStyle.paragraphSpacing = currentFontSize * 0.72
+        paraStyle.lineSpacing = round(currentFontSize * 0.52)
+        paraStyle.paragraphSpacing = round(currentFontSize * 0.72)
         paraStyle.lineBreakMode = .byWordWrapping
 
         let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
@@ -1471,6 +1544,14 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         saveFrame()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        textView.needsDisplay = true
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        textView.needsDisplay = true
     }
 
     func windowWillClose(_ notification: Notification) {
