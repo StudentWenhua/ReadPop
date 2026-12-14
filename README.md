@@ -43,24 +43,25 @@ cd ReadPop
 export PATH="$HOME/.local/bin:$PATH"  # Make readpop available in this shell
 ```
 
-`install.sh` compiles `ReadPop.app`, links `~/.local/bin/readpop`, installs the macOS Quick Action Service, **binds `Control + S` (`⌃S`)** if available, and runs `readpop --doctor`.
+`install.sh` compiles `ReadPop.app`, links `~/.local/bin/readpop`, installs the macOS Quick Action Services, **binds `Control + S` (`⌃S`) for selections and `Control + Shift + S` (`⌃⇧S`) for clipboard** if available, and runs `readpop --doctor`.
 
 ### 2. Use It Anywhere
 
-1. **Highlight text** in any macOS app (Safari, Chrome, Obsidian, VS Code, Notes, PDFs).
-2. Press **`Control + S` (`⌃S`)** — the floating reader pops up and begins speaking immediately.
-3. Press **`Space`** to pause/resume, **click any sentence** to jump, **`[` / `]`** for `0.5×`–`3.0×` speed, **`⋯`** for text size / UI language / config, or **`Esc`** to close with zero background processes left behind.
+1. **Highlight text** in any macOS app (Safari, Chrome, Obsidian, VS Code, Notes, PDFs) and press **`Control + S` (`⌃S`)** — or **copy text** anywhere and press **`Control + Shift + S` (`⌃⇧S`)** to read the clipboard.
+2. The floating reader pops up and begins speaking immediately.
+3. Press **`Space`** to pause/resume, **click any sentence** to jump, **`[` / `]`** for `0.5×`–`3.0×` speed, **`⋯`** for text size (`12–28 pt`) / UI language / config, or **`Esc`** to close with zero background processes left behind.
 
 > [!NOTE]
-> **If `⌃S` doesn't trigger immediately in an already-open app:** Switch apps once (or reopen that app) so macOS reloads updated Services shortcuts. In Electron panes or custom PDF viewers that don't expose selections to macOS Services, copy the text and run `readpop` from Terminal to read the clipboard.
+> **If `⌃S` or `⌃⇧S` doesn't trigger immediately in an already-open app:** Switch apps once (or reopen that app) so macOS reloads updated Services shortcuts. In Electron panes or custom PDF viewers that don't expose selections to macOS Services, copy the text and press **`Control + Shift + S` (`⌃⇧S`)** (or run `readpop --clipboard`).
 
 <details>
-<summary><strong>Want to change or manually verify the global shortcut?</strong></summary>
+<summary><strong>Want to change or manually verify the global shortcuts?</strong></summary>
 
 #### Option A — Change in 1 second from Terminal (recommended)
 
 ```bash
 readpop --bind-shortcut "control+l"
+readpop --bind-shortcut "control+shift+l" --clipboard
 ```
 
 #### Option B — Change manually in macOS System Settings
@@ -70,8 +71,8 @@ readpop --bind-shortcut "control+l"
    open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
    ```
 2. Click **Keyboard Shortcuts…**, then select **Services** in the left sidebar.
-3. Click the **`>` arrow next to `Text`** to expand it, locate **ReadPop**, and make sure its checkbox is enabled.
-4. **Double-click the shortcut field on the far right** of the **ReadPop** row (where it shows `⌃S` or `none`), press your new key combination, and click **Done**.
+3. Expand **`Text`** for **ReadPop** (`⌃S`) and **`General`** for **ReadPop Clipboard** (`⌃⇧S`), and make sure their checkboxes are enabled.
+4. **Double-click the shortcut field on the far right** of the row (where it shows `⌃S`, `⌃⇧S`, or `none`), press your new key combination, and click **Done**.
 5. Switch apps once so macOS picks up the updated shortcut.
 
 > **Avoid bare `Option + Letter` (e.g. `⌥S`):** macOS text inputs intercept `Option + Letter` to type special characters (like `ß`) before Services receive the keystroke. `Control + S` (`⌃S`) avoids this and never conflicts with `⌘S`.
@@ -125,7 +126,9 @@ readpop --doctor --json
 
 readpop --doctor                              # Human-readable environment diagnostics
 readpop --doctor --json                       # JSON diagnostics for agents & scripts
-readpop --bind-shortcut "control+l"           # Change global macOS Services shortcut
+readpop --bind-shortcut "control+l"           # Change global selection shortcut
+readpop --bind-shortcut "control+shift+l" --clipboard  # Change global clipboard shortcut
+readpop --clipboard                           # Read current clipboard text directly
 readpop --text "Read this sentence."          # Read literal text directly
 echo "Piped text." | readpop                  # Read stdin (falls back to clipboard if empty)
 readpop --stop                                # Stop playback and close panel
@@ -141,13 +144,14 @@ readpop --version                             # Print version
 | Shortcut | Action |
 | :--- | :--- |
 | `Control + S` *(global)* | Open & read selection / switch to new selection / toggle pause on same text |
+| `Control + Shift + S` *(global)* | Open & read clipboard text anywhere (even with nothing selected) |
 | `Space` | Pause / Resume |
 | Click any sentence | Jump immediately to that sentence |
 | Drag / Double-click + `⌘C` | Select text and copy (`⌘C` with no selection copies current sentence; `⌘A` selects all) |
 | `←` / `→` | Previous sentence (restarts current if >1.8s elapsed) / Next sentence |
 | `↑` / `↓` | Previous / Next paragraph |
 | `[` / `]` | Decrease / Increase speed (`0.5×` – `3.0×`, step `0.25×`) |
-| `⌘+` / `⌘-` / `⌘0` | Increase / Decrease / Reset text size |
+| `⌘+` / `⌘-` / `⌘0` | Increase / Decrease / Reset text size (`12–28 pt`) |
 | `⌘,` | Open `~/.config/readpop/config.json` |
 | `Esc` / `⌘W` / `⌘Q` | Stop playback and close panel |
 

@@ -6,6 +6,7 @@ struct VoiceOption: Equatable, Sendable {
 }
 
 let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
+let availableFontSizes: [Double] = [12, 14, 16, 18, 20, 22, 24, 28]
 
 struct OpenAICompatibleConfig: Codable, Equatable, Sendable {
     static let defaultVoices: [String] = [
@@ -245,6 +246,10 @@ struct AppConfig: Codable, Equatable, Sendable {
         max(0.5, min(4.0, speed))
     }
 
+    static func clampFontSize(_ size: Double) -> Double {
+        max(12.0, min(28.0, size))
+    }
+
     static func load(from url: URL? = nil) -> AppConfig {
         var cfg = AppConfig.defaults
         let sourceURL = url ?? configURL
@@ -295,7 +300,7 @@ struct AppConfig: Codable, Equatable, Sendable {
         cfg.rate = rateString(forSpeed: cfg.speed)
 
         if let fs = numericValue(raw["font_size"]) {
-            cfg.fontSize = max(12.0, min(28.0, fs))
+            cfg.fontSize = clampFontSize(fs)
         }
         if let pin = raw["always_on_top"] as? Bool {
             cfg.alwaysOnTop = pin

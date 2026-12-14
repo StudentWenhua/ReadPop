@@ -445,13 +445,17 @@ enum ReadPopUnitTests {
                     loc.fontSizeTooltip,
                     loc.moreOptionsTooltip,
                     loc.menuFontSize,
+                    loc.menuFontLarger,
+                    loc.menuFontSmaller,
                     loc.menuLanguage,
                     loc.menuLanguageAuto,
                     loc.menuOpenConfig,
+                    loc.menuFontSizeLabel(12),
                     loc.menuFontSizeLabel(14),
                     loc.menuFontSizeLabel(16),
                     loc.menuFontSizeLabel(18),
                     loc.menuFontSizeLabel(20),
+                    loc.menuFontSizeLabel(28),
                     loc.closeTooltip,
                     loc.prevSentenceTooltip,
                     loc.nextSentenceTooltip,
@@ -1538,9 +1542,12 @@ enum ReadPopUnitTests {
         await runner.run("CLIDispatcher shortcut normalization, validation, and display formatting") {
             try expectEqual(CLIDispatcher.normalizeShortcut("^s"), .valid("^s"))
             try expectEqual(CLIDispatcher.normalizeShortcut("control+s"), .valid("^s"))
+            try expectEqual(CLIDispatcher.normalizeShortcut("control+shift+s"), .valid("^$s"))
             try expectEqual(CLIDispatcher.normalizeShortcut("Ctrl+Option+S"), .valid("^~s"))
             try expectEqual(CLIDispatcher.normalizeShortcut("cmd+shift+r"), .valid("$@r"))
             try expectEqual(CLIDispatcher.formatShortcutDisplay("^s"), "Control + S (⌃S)")
+            try expectEqual(CLIDispatcher.formatShortcutDisplay("^$s"), "Control + Shift + S (⌃⇧S)")
+            try expectEqual(CLIDispatcher.formatShortcutDisplay("^S"), "Control + Shift + S (⌃⇧S)")
             try expectEqual(CLIDispatcher.formatShortcutDisplay("^~s"), "Control + Option + S (⌃⌥S)")
 
             if case .valid = CLIDispatcher.normalizeShortcut("~s") {

@@ -1305,7 +1305,37 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         // Text Size submenu
         let fontItem = NSMenuItem(title: strings.menuFontSize, action: nil, keyEquivalent: "")
         let fontMenu = NSMenu()
-        for pt in [14, 16, 18, 20] {
+        fontMenu.autoenablesItems = false
+
+        let largerItem = NSMenuItem(
+            title: strings.menuFontLarger,
+            action: #selector(onIncreaseFontSize),
+            keyEquivalent: "+"
+        )
+        largerItem.keyEquivalentModifierMask = .command
+        largerItem.target = self
+        largerItem.isEnabled = Double(currentFontSize) < (availableFontSizes.last ?? 28) - 0.1
+        fontMenu.addItem(largerItem)
+
+        let smallerItem = NSMenuItem(
+            title: strings.menuFontSmaller,
+            action: #selector(onDecreaseFontSize),
+            keyEquivalent: "-"
+        )
+        smallerItem.keyEquivalentModifierMask = .command
+        smallerItem.target = self
+        smallerItem.isEnabled = Double(currentFontSize) > (availableFontSizes.first ?? 12) + 0.1
+        fontMenu.addItem(smallerItem)
+
+        fontMenu.addItem(.separator())
+
+        var displaySizes = availableFontSizes.map { Int(round($0)) }
+        let activePt = Int(round(currentFontSize))
+        if !displaySizes.contains(activePt) {
+            displaySizes.append(activePt)
+            displaySizes.sort()
+        }
+        for pt in displaySizes {
             let item = NSMenuItem(
                 title: strings.menuFontSizeLabel(pt),
                 action: #selector(onSelectFontSize(_:)),
@@ -1385,8 +1415,29 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         NSWorkspace.shared.open(url)
     }
 
+    @objc private func onIncreaseFontSize() {
+        stepFontSize(delta: 1)
+    }
+
+    @objc private func onDecreaseFontSize() {
+        stepFontSize(delta: -1)
+    }
+
+    private func stepFontSize(delta: Int) {
+        let cur = Double(currentFontSize)
+        if delta > 0 {
+            if let next = availableFontSizes.first(where: { $0 > cur + 0.1 }) {
+                setFontSize(CGFloat(next))
+            }
+        } else if delta < 0 {
+            if let prev = availableFontSizes.last(where: { $0 < cur - 0.1 }) {
+                setFontSize(CGFloat(prev))
+            }
+        }
+    }
+
     private func setFontSize(_ newSize: CGFloat) {
-        currentFontSize = max(13, min(24, newSize))
+        currentFontSize = CGFloat(AppConfig.clampFontSize(Double(newSize)))
         engine.updateFontSize(Double(currentFontSize))
         renderTextAttributes(activeIndex: engine.state.activeIndex, finished: engine.state == .finished)
         if let active = engine.state.activeIndex {
@@ -1456,10 +1507,10 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 onClose()
                 return true
             case "=", "+":
-                setFontSize(currentFontSize + 2)
+                stepFontSize(delta: 1)
                 return true
             case "-":
-                setFontSize(currentFontSize - 2)
+                stepFontSize(delta: -1)
                 return true
             case "0":
                 setFontSize(16)

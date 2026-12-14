@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import MachO
 
-let readPopVersion = "0.2.5"
+let readPopVersion = "0.2.6"
 
 struct CLIDispatchPaths: Sendable {
     let pidFile: URL
@@ -21,7 +21,8 @@ struct DispatchPayload: Codable, Equatable, Sendable {
 }
 
 enum CLIDispatcher {
-    private static let defaultServiceName = "ReadPop"
+    static let defaultServiceName = "ReadPop"
+    static let clipboardServiceName = "ReadPop Clipboard"
 
     private static let usageText = """
     ReadPop \(readPopVersion) — Native macOS floating TTS reader
@@ -30,15 +31,19 @@ enum CLIDispatcher {
       readpop [options]
       echo "Hello world" | readpop
       readpop --text "Hello world"
+      readpop --clipboard
 
     Options:
       --text <string>               Read the provided text directly
+      --clipboard                   Read current clipboard text directly
       --dispatch, --bg              Dispatch stdin or clipboard text to the floating reader
       --stop                        Stop playback and close the running ReadPop panel
-      --doctor [--json]             Check binary, TTS backend, Quick Action service, and shortcut
-      --bind-shortcut <key>         Bind global macOS Services shortcut (e.g. "control+s" or "^s")
+      --doctor [--json]             Check binary, TTS backend, Quick Action services, and shortcuts
+      --bind-shortcut <key>         Bind global macOS Services shortcut (e.g. "control+s" or "control+shift+s")
+        [--clipboard]               Target the ReadPop Clipboard Quick Action instead of ReadPop
         [--force]                   Overwrite an existing shortcut conflict
       --unbind-shortcut             Remove ReadPop's macOS Services shortcut entry
+        [--clipboard]               Target the ReadPop Clipboard Quick Action instead of ReadPop
       --config                      Open ~/.config/readpop/config.json (creating it if needed)
       --config-path                 Print the config file path
       -v, --version                 Print version information
@@ -96,19 +101,22 @@ enum CLIDispatcher {
         }
         if let bindIdx = args.firstIndex(of: "--bind-shortcut") {
             guard bindIdx + 1 < args.count else {
-                writeStderr("Error: --bind-shortcut requires a key (e.g. \"control+s\" or \"^s\")\n")
+                writeStderr("Error: --bind-shortcut requires a key (e.g. \"control+s\" or \"control+shift+s\")\n")
                 return 2
             }
             let rawKey = args[bindIdx + 1]
             let force = args.contains("--force")
-            return bindServiceShortcut(serviceName: defaultServiceName, rawShortcut: rawKey, force: force)
+            let targetService = args.contains("--clipboard") ? clipboardServiceName : defaultServiceName
+            return bindServiceShortcut(serviceName: targetService, rawShortcut: rawKey, force: force)
         }
         if args.contains("--unbind-shortcut") {
-            return unbindServiceShortcut(serviceName: defaultServiceName)
+            let targetService = args.contains("--clipboard") ? clipboardServiceName : defaultServiceName
+            return unbindServiceShortcut(serviceName: targetService)
         }
 
         var explicitText: String?
         var explicitDispatch = false
+        var forceClipboard = false
         var unknownFlag: String?
 
         var i = 0
@@ -122,6 +130,10 @@ enum CLIDispatcher {
                 }
                 explicitText = args[i + 1]
                 i += 2
+            case "--clipboard":
+                forceClipboard = true
+                explicitDispatch = true
+                i += 1
             case "--dispatch", "--bg":
                 explicitDispatch = true
                 i += 1
@@ -156,6 +168,9 @@ enum CLIDispatcher {
         let text: String
         if let explicitText {
             text = explicitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if forceClipboard {
+            text = NSPasteboard.general.string(forType: .string)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         } else {
             var collected = ""
             if isatty(STDIN_FILENO) == 0 {
@@ -424,6 +439,10 @@ enum CLIDispatcher {
                 names.append("Command")
                 symbols.append("⌘")
             default:
+                if ch.isASCII && ch.isUppercase && !symbols.contains("⇧") {
+                    names.append("Shift")
+                    symbols.append("⇧")
+                }
                 let upper = String(ch).uppercased()
                 keyPart.append(upper)
                 symbols.append(upper)
@@ -632,9 +651,15 @@ enum CLIDispatcher {
         }
 
         if foundServices.isEmpty {
-            hints.append("Install macOS Quick Action Service: ./scripts/install.sh")
-        } else if foundServices.allSatisfy({ $0.shortcutRaw == nil }) {
-            hints.append("Bind global shortcut: readpop --bind-shortcut \"control+s\"")
+            hints.append("Install macOS Quick Action Services: ./scripts/install.sh")
+        } else {
+            for svc in foundServices where svc.shortcutRaw == nil {
+                if svc.name == clipboardServiceName {
+                    hints.append("Bind clipboard shortcut: readpop --bind-shortcut \"control+shift+s\" --clipboard")
+                } else {
+                    hints.append("Bind global shortcut: readpop --bind-shortcut \"control+s\"")
+                }
+            }
         }
 
         let ready = binaryOK && backendOK
@@ -691,10 +716,17 @@ enum CLIDispatcher {
                 print("  • \(hint)")
             }
         } else {
-            let primaryShortcut = report.services.first?.shortcutDisplay ?? "Control + S (⌃S)"
+            let primaryShortcut = report.services.first(where: { $0.name == defaultServiceName })?.shortcutDisplay
+                ?? report.services.first?.shortcutDisplay
+                ?? "Control + S (⌃S)"
+            let clipShortcut = report.services.first(where: { $0.name == clipboardServiceName })?.shortcutDisplay
             print("")
-            print("Ready! Select any text and press \(primaryShortcut), or test via:")
-            print("  readpop --text \"Hello from ReadPop.\"")
+            if let clipShortcut {
+                print("Ready! Select text and press \(primaryShortcut), or copy text and press \(clipShortcut).")
+            } else {
+                print("Ready! Select any text and press \(primaryShortcut), or test via:")
+                print("  readpop --text \"Hello from ReadPop.\"")
+            }
         }
         return report.ready ? 0 : 1
     }

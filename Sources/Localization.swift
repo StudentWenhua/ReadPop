@@ -329,41 +329,43 @@ struct L10n: Sendable {
         }
     }
 
+    var menuFontLarger: String {
+        switch language {
+        case .en: return "Larger"
+        case .zhHans: return "增大字号"
+        case .zhHant: return "增大字號"
+        case .ja: return "大きく"
+        case .ko: return "크게"
+        case .es: return "Más grande"
+        case .fr: return "Agrandir"
+        case .de: return "Größer"
+        }
+    }
+
+    var menuFontSmaller: String {
+        switch language {
+        case .en: return "Smaller"
+        case .zhHans: return "减小字号"
+        case .zhHant: return "減小字號"
+        case .ja: return "小さく"
+        case .ko: return "작게"
+        case .es: return "Más pequeño"
+        case .fr: return "Réduire"
+        case .de: return "Kleiner"
+        }
+    }
+
     func menuFontSizeLabel(_ pt: Int) -> String {
-        switch (language, pt) {
-        case (.en, 14): return "Small (14 pt)"
-        case (.en, 16): return "Default (16 pt)"
-        case (.en, 18): return "Large (18 pt)"
-        case (.en, 20): return "Extra Large (20 pt)"
-        case (.zhHans, 14): return "小号 (14 pt)"
-        case (.zhHans, 16): return "标准 (16 pt)"
-        case (.zhHans, 18): return "大号 (18 pt)"
-        case (.zhHans, 20): return "特大 (20 pt)"
-        case (.zhHant, 14): return "小號 (14 pt)"
-        case (.zhHant, 16): return "標準 (16 pt)"
-        case (.zhHant, 18): return "大號 (18 pt)"
-        case (.zhHant, 20): return "特大 (20 pt)"
-        case (.ja, 14): return "小 (14 pt)"
-        case (.ja, 16): return "標準 (16 pt)"
-        case (.ja, 18): return "大 (18 pt)"
-        case (.ja, 20): return "特大 (20 pt)"
-        case (.ko, 14): return "작게 (14 pt)"
-        case (.ko, 16): return "기본 (16 pt)"
-        case (.ko, 18): return "크게 (18 pt)"
-        case (.ko, 20): return "아주 크게 (20 pt)"
-        case (.es, 14): return "Pequeño (14 pt)"
-        case (.es, 16): return "Normal (16 pt)"
-        case (.es, 18): return "Grande (18 pt)"
-        case (.es, 20): return "Muy grande (20 pt)"
-        case (.fr, 14): return "Petit (14 pt)"
-        case (.fr, 16): return "Normal (16 pt)"
-        case (.fr, 18): return "Grand (18 pt)"
-        case (.fr, 20): return "Très grand (20 pt)"
-        case (.de, 14): return "Klein (14 pt)"
-        case (.de, 16): return "Standard (16 pt)"
-        case (.de, 18): return "Groß (18 pt)"
-        case (.de, 20): return "Sehr groß (20 pt)"
-        default: return "\(pt) pt"
+        guard pt == 16 else { return "\(pt) pt" }
+        switch language {
+        case .en: return "Default (16 pt)"
+        case .zhHans: return "标准 (16 pt)"
+        case .zhHant: return "標準 (16 pt)"
+        case .ja: return "標準 (16 pt)"
+        case .ko: return "기본 (16 pt)"
+        case .es: return "Normal (16 pt)"
+        case .fr: return "Normal (16 pt)"
+        case .de: return "Standard (16 pt)"
         }
     }
 

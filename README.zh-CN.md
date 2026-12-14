@@ -43,16 +43,16 @@ cd ReadPop
 export PATH="$HOME/.local/bin:$PATH"  # 让当前终端能找到 readpop
 ```
 
-`install.sh` 会自动本地编译 `ReadPop.app`、软链 `~/.local/bin/readpop`、注册 macOS 快速操作服务、**在其他已安装工作流未占用时绑定 `Control + S`（`⌃S`）快捷键**，并执行 `readpop --doctor` 自检确认就绪。
+`install.sh` 会自动本地编译 `ReadPop.app`、软链 `~/.local/bin/readpop`、注册两个 macOS 快速操作服务、**自动绑定 `Control + S`（`⌃S`，划词朗读）与 `Control + Shift + S`（`⌃⇧S`，剪贴板朗读）**，并执行 `readpop --doctor` 自检确认就绪。
 
 ### 2. 怎么用？
 
-1. 在**任意软件**（浏览器、Obsidian、VS Code、备忘录、PDF 等）中**选中一段文字**。
-2. 按 **`Control + S`（`⌃S`）**——悬浮跟读窗即刻弹出并开始朗读。
-3. 按 **`空格`** 暂停/继续、**点击任意句子**直接跳转、按 **`[` / `]`** 调 `0.5×`–`3.0×` 倍速、点顶栏 **`⋯`** 调字号/切界面语言/打开配置，听完按 **`Esc`** 彻底关闭、后台零残留。
+1. 在**任意软件**（浏览器、Obsidian、VS Code、备忘录、PDF 等）中**选中文字按 `Control + S`（`⌃S`）**——或**复制文字后按 `Control + Shift + S`（`⌃⇧S`）**直接朗读剪贴板。
+2. 悬浮跟读窗即刻弹出并开始朗读。
+3. 按 **`空格`** 暂停/继续、**点击任意句子**直接跳转、按 **`[` / `]`** 调 `0.5×`–`3.0×` 倍速、点顶栏 **`⋯`** 调字号（`12–28 pt`）/切界面语言/打开配置，听完按 **`Esc`** 彻底关闭、后台零残留。
 
 > [!NOTE]
-> **如果刚装完在当前已打开的软件里按 `⌃S` 暂未触发**：切换一次窗口或重开该软件，让 macOS 刷新已注册的服务快捷键即可。若遇到某些 Electron 面板或特殊 PDF 阅读器未将选区传给系统服务，复制文字后，在终端直接运行 `readpop` 即可朗读剪贴板。
+> **如果刚装完在当前已打开的软件里按 `⌃S` 或 `⌃⇧S` 暂未触发**：切换一次窗口或重开该软件，让 macOS 刷新已注册的服务快捷键即可。若遇到某些 Electron 面板或特殊 PDF 阅读器未将选区传给系统服务，复制文字后直接按 **`Control + Shift + S`（`⌃⇧S`）**（或在终端运行 `readpop --clipboard`）即可朗读剪贴板。
 
 <details>
 <summary><strong>想修改或手动核对全局快捷键？</strong></summary>
@@ -61,6 +61,7 @@ export PATH="$HOME/.local/bin:$PATH"  # 让当前终端能找到 readpop
 
 ```bash
 readpop --bind-shortcut "control+l"
+readpop --bind-shortcut "control+shift+l" --clipboard
 ```
 
 #### 方式 B — 在 macOS 系统设置中手动修改
@@ -70,8 +71,8 @@ readpop --bind-shortcut "control+l"
    open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
    ```
 2. 点击 **键盘快捷键…**，在弹出窗口左侧选择 **服务（Services）**。
-3. 点击 **`文本（Text）` 左侧的 `>` 箭头** 展开列表，找到 **`ReadPop`**，确认左侧勾选框已开启。
-4. **双击该行最右侧的快捷键区域**（显示 `⌃S` 或 `无 / none` 的位置），按下想要的新组合键，然后点击右下角 **完成（Done）**。
+3. 展开 **`文本（Text）`** 找到 **`ReadPop`**（`⌃S`），展开 **`通用（General）`** 找到 **`ReadPop Clipboard`**（`⌃⇧S`），确认左侧勾选框已开启。
+4. **双击该行最右侧的快捷键区域**（显示 `⌃S`、`⌃⇧S` 或 `无 / none` 的位置），按下想要的新组合键，然后点击右下角 **完成（Done）**。
 5. 切换一次窗口使新快捷键生效。
 
 > **切勿绑定单纯的 `Option + 字母`（如 `⌥S`）**：macOS 文本输入层会将其优先拦截为特殊符号（如 `ß`），导致服务无法触发。推荐保留 `Control + S`（`⌃S`），两键顺手且不与 `⌘S` 保存冲突。
@@ -125,7 +126,9 @@ readpop --doctor --json
 
 readpop --doctor                              # 人类可读的环境自检报告
 readpop --doctor --json                       # 供 Agent / 脚本解析的 JSON 自检报告
-readpop --bind-shortcut "control+l"           # 命令行一键修改全局快捷键
+readpop --bind-shortcut "control+l"           # 命令行一键修改划词全局快捷键
+readpop --bind-shortcut "control+shift+l" --clipboard  # 修改剪贴板全局快捷键
+readpop --clipboard                           # 直接朗读当前剪贴板内容
 readpop --text "直接朗读这段文字。"             # 直接传入文本朗读
 echo "管道文本测试。" | readpop                 # 从标准输入读取（为空时回退剪贴板）
 readpop --stop                                # 停止朗读并关闭悬浮窗
@@ -141,13 +144,14 @@ readpop --version                             # 查看版本
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `Control + S` *（全局）* | 呼出并朗读选中内容 / 切换至新选区 / 同段文字暂停与继续 |
+| `Control + Shift + S` *（全局）* | 随时随地朗读当前剪贴板内容（无需选中文字） |
 | `空格` | 暂停 / 继续 |
 | 点击任意句子 | 立即跳转到该句朗读 |
 | 拖选 / 双击 + `⌘C` | 自由选中并复制文字（未选字时按 `⌘C` 复制当前高亮句，`⌘A` 全选） |
 | `←` / `→` | 上一句（当前句播放超 1.8 秒先重听本句） / 下一句 |
 | `↑` / `↓` | 上一段 / 下一段 |
 | `[` / `]` | 降速 / 加速（`0.5×` – `3.0×`，步进 `0.25×`） |
-| `⌘+` / `⌘-` / `⌘0` | 放大 / 缩小 / 重置字号 |
+| `⌘+` / `⌘-` / `⌘0` | 放大 / 缩小 / 重置字号（`12–28 pt`） |
 | `⌘,` | 打开 `~/.config/readpop/config.json` |
 | `Esc` / `⌘W` / `⌘Q` | 停止朗读并关闭窗口 |
 

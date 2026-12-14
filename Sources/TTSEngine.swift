@@ -358,7 +358,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func updateFontSize(_ size: Double) {
-        config.fontSize = max(12.0, min(28.0, size))
+        config.fontSize = AppConfig.clampFontSize(size)
         if persistConfig {
             config.save()
         }
