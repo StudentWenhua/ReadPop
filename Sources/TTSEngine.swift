@@ -235,8 +235,9 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         pendingJumpTask?.cancel()
         pendingJumpTask = nil
 
-        // Cancel stale background prefetch when jumping far ahead/back so all 3 slots serve the new target
-        if abs(clamped - previousIndex) > 3 {
+        // Cancel stale background prefetch only when jumping outside the current prefetch window
+        // so clicking ahead within already-warming sentences reuses in-flight work.
+        if clamped < previousIndex || clamped > previousIndex + Self.prefetchLookaheadCount {
             cancelStalePrefetch()
         }
 
@@ -573,10 +574,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         ) != nil
     }
 
-    private var prefetchLookaheadCount: Int {
-        if config.speed >= 2.5 { return 6 }
-        return config.speed >= 1.75 ? 5 : 3
-    }
+    private static let prefetchLookaheadCount = 10
 
     private func applyLiveSpeedToCurrentPlayer(resumePlayback: Bool) {
         guard let player = currentPlayer else { return }
@@ -683,7 +681,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         let synthSpeed = synthesisSpeed(for: targetSpeed)
         let rateStr = AppConfig.rateString(forSpeed: synthSpeed)
 
-        let upper = min(doc.segments.count - 1, index + prefetchLookaheadCount)
+        let upper = min(doc.segments.count - 1, index + Self.prefetchLookaheadCount)
         guard index + 1 <= upper else { return }
 
         for nextIdx in (index + 1)...upper {

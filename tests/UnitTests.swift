@@ -1408,27 +1408,27 @@ enum ReadPopUnitTests {
             let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
             defer { engine.shutdown() }
 
-            // 10 distinct paragraphs so segments 6..9 are far beyond initial 3-sentence prefetch window
-            let doc = TextSegmenter.segment((1...10).map { "Paragraph number \($0) for debounce test." }.joined(separator: "\n"))
+            // 20 distinct paragraphs so segments 14..17 are beyond the 10-sentence prefetch window
+            let doc = TextSegmenter.segment((1...20).map { "Paragraph number \($0) for debounce test." }.joined(separator: "\n"))
             engine.load(document: doc)
             let started = await waitUntil(timeout: 2.0) { engine.state == .playing(0) }
             try expect(started, "Sentence 0 should start playing")
-            _ = await waitUntil(timeout: 2.0) { provider.activeCount == 0 }
+            _ = await waitUntil(timeout: 3.0) { provider.activeCount == 0 }
             let baselineAttempts = provider.attemptCount
 
-            // Rapidly step far past the prefetch window (sentences 5 -> 6 -> 7 -> 8) within < 10ms
-            engine.jumpTo(index: 5, autoPlay: true, debounce: true)
-            engine.jumpTo(index: 6, autoPlay: true, debounce: true)
-            engine.jumpTo(index: 7, autoPlay: true, debounce: true)
-            engine.jumpTo(index: 8, autoPlay: true, debounce: true)
+            // Rapidly step past the prefetch window (sentences 14 -> 15 -> 16 -> 17) within < 10ms
+            engine.jumpTo(index: 14, autoPlay: true, debounce: true)
+            engine.jumpTo(index: 15, autoPlay: true, debounce: true)
+            engine.jumpTo(index: 16, autoPlay: true, debounce: true)
+            engine.jumpTo(index: 17, autoPlay: true, debounce: true)
 
-            // Visual state snaps immediately to 8 while debouncing
-            try expectEqual(engine.state, .buffering(8))
+            // Visual state snaps immediately to 17 while debouncing
+            try expectEqual(engine.state, .buffering(17))
             try expectEqual(provider.attemptCount, baselineAttempts, "Debounced jumps must not fire intermediate requests before settling")
 
-            // After 120ms debounce window settles, sentence 8 synthesizes and plays
-            let played8 = await waitUntil(timeout: 2.0) { engine.state == .playing(8) }
-            try expect(played8, "Sentence 8 should play after debounce settles")
+            // After 120ms debounce window settles, sentence 17 synthesizes and plays
+            let played17 = await waitUntil(timeout: 2.0) { engine.state == .playing(17) }
+            try expect(played17, "Sentence 17 should play after debounce settles")
         }
 
         await runner.runOnMain("TTSEngine prioritizes active sentence without prefetch contention, joins in-flight prefetch & cancels on voice switch") {
