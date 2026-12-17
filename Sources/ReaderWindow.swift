@@ -577,14 +577,18 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         currentDoc = document
         lastHighlightedIndex = nil
         lastManualScrollTime = .distantPast
-
         textView.setSegments(document.segments)
-        renderTextAttributes(activeIndex: 0, finished: false)
+
+        // Start synthesis before layout and presentation so background synthesis overlaps UI work,
+        // avoiding a redundant double full-document render when state transitions to .buffering(0).
+        engine.load(document: document)
+        if textView.textStorage?.string != document.displayText {
+            handleStateChange(engine.state)
+        }
+
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-
         presentPanel()
-        engine.load(document: document)
     }
 
     func refreshFromConfig() {

@@ -462,9 +462,8 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             return
         }
 
-        state = .buffering(index)
-        schedulePrefetch(after: index)
-
+        // Dispatch active sentence synthesis before updating UI state and without competing
+        // prefetch tasks; background prefetch starts once playback begins.
         synthesizeSegment(
             key: key,
             text: seg.text,
@@ -491,6 +490,8 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                 self.state = .error(index, message)
             }
         }
+
+        state = .buffering(index)
     }
 
     private func makeConfiguredPlayer(

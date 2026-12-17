@@ -160,7 +160,7 @@ PLIST
                 <dict>
                     <key>COMMAND_STRING</key>
                     <string>export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-"$HOME/.local/bin/readpop" --bg</string>
+exec "$HOME/.local/bin/readpop" --bg</string>
                     <key>CheckedForUserDefaultShell</key>
                     <true/>
                     <key>inputMethod</key>
@@ -326,7 +326,7 @@ PLIST
                 <dict>
                     <key>COMMAND_STRING</key>
                     <string>export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-"$HOME/.local/bin/readpop" --clipboard --bg</string>
+exec "$HOME/.local/bin/readpop" --clipboard --bg</string>
                     <key>CheckedForUserDefaultShell</key>
                     <true/>
                     <key>inputMethod</key>

@@ -1431,10 +1431,13 @@ enum ReadPopUnitTests {
             try expect(played8, "Sentence 8 should play after debounce settles")
         }
 
-        await runner.runOnMain("TTSEngine event-driven waiter wakes immediately on in-flight prefetch & voice switch cancels stale prefetch") {
+        await runner.runOnMain("TTSEngine prioritizes active sentence without prefetch contention, joins in-flight prefetch & cancels on voice switch") {
             let tempRoot = FileManager.default.temporaryDirectory
                 .appendingPathComponent("readpop_engine_waiter_\(UUID().uuidString.prefix(8))", isDirectory: true)
-            let provider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.18))
+            let provider = MockTTSProvider(
+                outcomes: [.succeedWAV(delaySeconds: 0.12)],
+                defaultOutcome: .succeedWAV(delaySeconds: 0.25)
+            )
             var cfg = AppConfig.defaults(language: .en)
             cfg.speed = 1.0
             let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
@@ -1443,9 +1446,16 @@ enum ReadPopUnitTests {
             let doc = TextSegmenter.segment("First line.\nSecond line.\nThird line.\nFourth line.")
             engine.load(document: doc)
 
-            // Wait until sentence 0 and background prefetch (1..3) are in-flight
-            let inFlight = await waitUntil(timeout: 1.5) { provider.attemptCount >= 2 }
-            try expect(inFlight, "Prefetch should start in background")
+            // While sentence 0 is buffering, background prefetch must NOT compete with it
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try expectEqual(engine.state, .buffering(0))
+            try expectEqual(provider.attemptCount, 1, "Background prefetch must wait until active sentence starts playing")
+
+            // Once sentence 0 starts playing, prefetch (1..3) launches immediately in background
+            let playing0AndPrefetching = await waitUntil(timeout: 1.5) {
+                engine.state == .playing(0) && provider.attemptCount >= 2
+            }
+            try expect(playing0AndPrefetching, "Prefetch should start once sentence 0 begins playing")
 
             // Jump to sentence 1 while it's already being prefetched -> joins existing in-flight work (no duplicate)
             let countBeforeJoin = provider.attemptCount
@@ -1455,11 +1465,17 @@ enum ReadPopUnitTests {
             try expect(provider.attemptCount <= countBeforeJoin + 2, "Joining in-flight prefetch should avoid duplicate synthesis")
 
             // Switch voice while prefetching -> cancels stale prefetch cleanly
-            let slowProvider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.5))
+            let slowProvider = MockTTSProvider(
+                outcomes: [.succeedWAV(delaySeconds: 0.01)],
+                defaultOutcome: .succeedWAV(delaySeconds: 0.5)
+            )
             let engine2 = TTSEngine(config: cfg, provider: slowProvider, tempRoot: tempRoot, persistConfig: false)
             defer { engine2.shutdown() }
             engine2.load(document: doc)
-            _ = await waitUntil(timeout: 1.5) { slowProvider.attemptCount >= 2 }
+            let prefetchRunning = await waitUntil(timeout: 1.5) {
+                engine2.state == .playing(0) && slowProvider.attemptCount >= 2
+            }
+            try expect(prefetchRunning, "Slow background prefetch should be active after sentence 0 starts")
             engine2.setVoice("zh-CN-YunxiNeural")
             try expect(slowProvider.cancelledCount >= 1, "setVoice must cancel stale background prefetch")
         }
