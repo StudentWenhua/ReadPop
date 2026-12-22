@@ -2027,6 +2027,59 @@ enum ReadPopUnitTests {
                 try expect(rejectedBinary, "Binary file masquerading as .txt must be rejected")
             }
         }
+
+        await runner.run("PagedTextBook indexes multi-chapter TXT novels & auto-chunks chapterless huge TXT") {
+            try await withTempDir("readpop_paged_txt_test") { dir in
+                // 1. Multi-chapter Chinese TXT novel
+                let novel = """
+                序章 起源
+
+                这是序章内容。
+
+                第1章 初入江湖
+
+                第一句正文。第二句正文。
+
+                第2章 风云突变
+
+                第二章第一段。
+                """
+                let novelURL = dir.appendingPathComponent("novel.txt")
+                try novel.write(to: novelURL, atomically: true, encoding: .utf8)
+
+                let loaded = try DocumentLoader.loadFile(at: novelURL)
+                if case .pagedText(let book, _, _) = loaded {
+                    try expectEqual(book.slices.count, 3)
+                    try expectEqual(book.slices[0].title, "序章 起源")
+                    try expectEqual(book.slices[1].title, "第1章 初入江湖")
+                    try expectEqual(book.slices[2].title, "第2章 风云突变")
+
+                    let ch1 = try PagedTextBook.parseChapter(book: book, at: 1)
+                    try expect(ch1.blocks.first?.kind == .heading(level: 2), "Chapter title line should render as heading")
+                    try expect(ch1.displayText.contains("第一句正文。"))
+                } else {
+                    try expect(false, "Multi-chapter TXT must load as .pagedText")
+                }
+
+                // 2. Large chapterless TXT (> 128 KB) must auto-slice into bounded pages
+                let line = "这是一段没有任何章节标题的长篇纯文本内容，用于验证自动分页不会卡顿。\n"
+                let bigText = String(repeating: line, count: 2000) // ~190 KB
+                let bigURL = dir.appendingPathComponent("big_plain.txt")
+                try bigText.write(to: bigURL, atomically: true, encoding: .utf8)
+
+                let loadedBig = try DocumentLoader.loadFile(at: bigURL)
+                if case .pagedText(let bigBook, _, _) = loadedBig {
+                    try expect(bigBook.slices.count >= 2, "Large chapterless TXT must auto-chunk into multiple pages")
+                    for s in bigBook.slices {
+                        try expect(s.byteLength <= PagedTextBook.maxSliceBytes + 8192)
+                    }
+                    let page0 = try PagedTextBook.parseChapter(book: bigBook, at: 0)
+                    try expect(!page0.segments.isEmpty)
+                } else {
+                    try expect(false, "Large chapterless TXT must load as .pagedText")
+                }
+            }
+        }
     }
 
     // MARK: - 9. LibraryStore, ReadingSession & Cache Eviction

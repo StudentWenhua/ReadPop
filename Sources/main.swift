@@ -220,6 +220,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             windowController.showLoadedDocument(loaded, autoPlay: true)
             return true
         } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "ReadPop"
+            alert.informativeText = error.localizedDescription
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
             return false
         }
     }

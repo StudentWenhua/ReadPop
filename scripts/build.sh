@@ -29,9 +29,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.1</string>
+    <string>0.3.2</string>
     <key>CFBundleVersion</key>
-    <string>13</string>
+    <string>14</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -118,6 +118,7 @@ PLIST
     "$ROOT_DIR/Sources/ZipArchive.swift" \
     "$ROOT_DIR/Sources/EPUBParser.swift" \
     "$ROOT_DIR/Sources/MarkdownParser.swift" \
+    "$ROOT_DIR/Sources/PagedTextBook.swift" \
     "$ROOT_DIR/Sources/DocumentLoader.swift" \
     "$ROOT_DIR/Sources/LibraryStore.swift" \
     "$ROOT_DIR/Sources/TTSProviders.swift" \

@@ -46,6 +46,7 @@ final class ReadingSession {
         guard let loaded else { return 0 }
         switch loaded {
         case .epub(let book, _, _): return book.spine.count
+        case .pagedText(let book, _, _): return book.slices.count
         case .single: return 1
         }
     }
@@ -54,6 +55,7 @@ final class ReadingSession {
         guard let loaded else { return [] }
         switch loaded {
         case .epub(let book, _, _): return book.toc
+        case .pagedText(let book, _, _): return book.toc
         case .single(_, _, _, _, _, _, let toc): return toc
         }
     }
@@ -71,7 +73,6 @@ final class ReadingSession {
                     return t
                 }
             }
-            // If this spine item wasn't listed in TOC, prefer an in-page heading before falling back to localized section number.
             if let doc = currentDocument,
                let heading = doc.blocks.first(where: {
                    if case .heading = $0.kind { return true }
@@ -84,6 +85,14 @@ final class ReadingSession {
                 }
             }
             return L10n(language: engine.config.resolvedLanguage).chapterNumber(currentChapterIndex + 1)
+
+        case .pagedText(let book, _, _):
+            if currentChapterIndex >= 0, currentChapterIndex < book.slices.count,
+               let t = book.slices[currentChapterIndex].title, !t.isEmpty {
+                return t
+            }
+            return L10n(language: engine.config.resolvedLanguage).chapterNumber(currentChapterIndex + 1)
+
         case .single(_, let title, _, _, _, _, let toc):
             if let activeSeg = engine.state.activeIndex,
                let doc = currentDocument,
@@ -148,18 +157,40 @@ final class ReadingSession {
             let defaultChapter = book.startChapterIndex ?? 0
             let resolvedChapter = startChapter ?? existing?.chapterIndex ?? defaultChapter
             let clampedChapter = max(0, min(book.spine.count - 1, resolvedChapter))
-            if !loadEPUBChapter(
-                book: book,
+            if !loadMultiChapter(
+                loaded: newLoaded,
                 startingAt: clampedChapter,
                 direction: 1,
                 requestedSegment: targetSegment,
                 fallbackSnippet: fallbackSnippet,
                 autoPlay: autoPlay
             ) {
-                // If scanning forward from saved chapter found only blank trailing pages, try from 0.
                 if clampedChapter > 0 {
-                    _ = loadEPUBChapter(
-                        book: book,
+                    _ = loadMultiChapter(
+                        loaded: newLoaded,
+                        startingAt: 0,
+                        direction: 1,
+                        requestedSegment: 0,
+                        fallbackSnippet: nil,
+                        autoPlay: autoPlay
+                    )
+                }
+            }
+
+        case .pagedText(let book, _, _):
+            let resolvedChapter = startChapter ?? existing?.chapterIndex ?? 0
+            let clampedChapter = max(0, min(book.slices.count - 1, resolvedChapter))
+            if !loadMultiChapter(
+                loaded: newLoaded,
+                startingAt: clampedChapter,
+                direction: 1,
+                requestedSegment: targetSegment,
+                fallbackSnippet: fallbackSnippet,
+                autoPlay: autoPlay
+            ) {
+                if clampedChapter > 0 {
+                    _ = loadMultiChapter(
+                        loaded: newLoaded,
                         startingAt: 0,
                         direction: 1,
                         requestedSegment: 0,
@@ -232,10 +263,10 @@ final class ReadingSession {
             engine.previousSentence()
             return
         }
-        if case .epub(let book, _, _) = loaded, currentChapterIndex > 0 {
+        if let loaded, chaptersCount > 1, currentChapterIndex > 0 {
             flushProgressNow()
-            _ = loadEPUBChapter(
-                book: book,
+            _ = loadMultiChapter(
+                loaded: loaded,
                 startingAt: currentChapterIndex - 1,
                 direction: -1,
                 requestedSegment: 0,
@@ -268,10 +299,10 @@ final class ReadingSession {
             engine.previousParagraph()
             return
         }
-        if case .epub(let book, _, _) = loaded, currentChapterIndex > 0 {
+        if let loaded, chaptersCount > 1, currentChapterIndex > 0 {
             flushProgressNow()
-            _ = loadEPUBChapter(
-                book: book,
+            _ = loadMultiChapter(
+                loaded: loaded,
                 startingAt: currentChapterIndex - 1,
                 direction: -1,
                 requestedSegment: 0,
@@ -283,11 +314,10 @@ final class ReadingSession {
     }
 
     func nextChapter(autoPlay: Bool = true) {
-        guard case .epub(let book, _, _) = loaded else { return }
-        guard currentChapterIndex + 1 < book.spine.count else { return }
+        guard let loaded, currentChapterIndex + 1 < chaptersCount else { return }
         flushProgressNow()
-        _ = loadEPUBChapter(
-            book: book,
+        _ = loadMultiChapter(
+            loaded: loaded,
             startingAt: currentChapterIndex + 1,
             direction: 1,
             requestedSegment: 0,
@@ -297,11 +327,10 @@ final class ReadingSession {
     }
 
     func previousChapter(autoPlay: Bool = true) {
-        guard case .epub(let book, _, _) = loaded else { return }
-        guard currentChapterIndex > 0 else { return }
+        guard let loaded, chaptersCount > 1, currentChapterIndex > 0 else { return }
         flushProgressNow()
-        _ = loadEPUBChapter(
-            book: book,
+        _ = loadMultiChapter(
+            loaded: loaded,
             startingAt: currentChapterIndex - 1,
             direction: -1,
             requestedSegment: 0,
@@ -320,15 +349,15 @@ final class ReadingSession {
             engine.jumpTo(index: segIdx, autoPlay: autoPlay)
             onSessionChanged?()
 
-        case .epub(let book, _, _):
+        case .epub, .pagedText:
             if entry.chapterIndex == currentChapterIndex, let doc = currentDocument {
                 let segIdx = entry.anchor.flatMap { doc.anchorToSegment[$0] } ?? 0
                 engine.jumpTo(index: segIdx, autoPlay: autoPlay)
                 onSessionChanged?()
                 return
             }
-            _ = loadEPUBChapter(
-                book: book,
+            _ = loadMultiChapter(
+                loaded: loaded,
                 startingAt: entry.chapterIndex,
                 direction: 1,
                 requestedSegment: 0,
@@ -383,9 +412,28 @@ final class ReadingSession {
 
     // MARK: - Internal Chapter Loading & Engine State
 
+    private nonisolated static func parseMultiChapter(loaded: LoadedDocument, at index: Int) throws -> SegmentedDocument {
+        switch loaded {
+        case .epub(let book, _, _):
+            return try EPUBParser.parseChapter(book: book, at: index)
+        case .pagedText(let book, _, _):
+            return try PagedTextBook.parseChapter(book: book, at: index)
+        case .single(_, _, _, _, _, let doc, _):
+            return doc
+        }
+    }
+
+    private static func totalChapters(in loaded: LoadedDocument) -> Int {
+        switch loaded {
+        case .epub(let book, _, _): return book.spine.count
+        case .pagedText(let book, _, _): return book.slices.count
+        case .single: return 1
+        }
+    }
+
     @discardableResult
-    private func loadEPUBChapter(
-        book: EPUBBook,
+    private func loadMultiChapter(
+        loaded targetLoaded: LoadedDocument,
         startingAt startIdx: Int,
         direction: Int,
         requestedSegment: Int,
@@ -394,16 +442,18 @@ final class ReadingSession {
         landing: ChapterLandingPosition? = nil,
         autoPlay: Bool
     ) -> Bool {
-        var idx = max(0, min(book.spine.count - 1, startIdx))
+        let total = Self.totalChapters(in: targetLoaded)
+        guard total > 0 else { return false }
+        var idx = max(0, min(total - 1, startIdx))
         let step = direction >= 0 ? 1 : -1
 
-        while idx >= 0 && idx < book.spine.count {
+        while idx >= 0 && idx < total {
             let doc: SegmentedDocument
             if let cached = chapterCache[idx] {
                 doc = cached
             } else {
                 do {
-                    doc = try EPUBParser.parseChapter(book: book, at: idx)
+                    doc = try Self.parseMultiChapter(loaded: targetLoaded, at: idx)
                     chapterCache[idx] = doc
                 } catch {
                     idx += step
@@ -440,7 +490,7 @@ final class ReadingSession {
                 }
 
                 engine.load(document: doc, startIndex: resolvedSeg, autoPlay: autoPlay)
-                preParseNextChapter(book: book, after: idx)
+                preParseNextChapter(loaded: targetLoaded, after: idx)
                 persistProgressIfBookmarked()
                 onSessionChanged?()
                 return true
@@ -451,16 +501,17 @@ final class ReadingSession {
         return false
     }
 
-    private func preParseNextChapter(book: EPUBBook, after index: Int) {
+    private func preParseNextChapter(loaded targetLoaded: LoadedDocument, after index: Int) {
         preParseTask?.cancel()
         let nextIdx = index + 1
-        guard nextIdx < book.spine.count, chapterCache[nextIdx] == nil else { return }
-        let bookCopy = book
+        let total = Self.totalChapters(in: targetLoaded)
+        guard nextIdx < total, chapterCache[nextIdx] == nil else { return }
+        let expectedHash = targetLoaded.contentHash
         preParseTask = Task.detached(priority: .utility) { [weak self] in
-            guard let parsed = try? EPUBParser.parseChapter(book: bookCopy, at: nextIdx) else { return }
+            guard let parsed = try? Self.parseMultiChapter(loaded: targetLoaded, at: nextIdx) else { return }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
-                if case .epub(let activeBook, _, _) = self.loaded, activeBook.opfPath == bookCopy.opfPath {
+                if self.loaded?.contentHash == expectedHash {
                     self.chapterCache[nextIdx] = parsed
                 }
             }
@@ -474,11 +525,11 @@ final class ReadingSession {
     }
 
     private func handleEngineStateChange(_ state: PlaybackState) {
-        if state == .finished, !isAdvancingChapter, case .epub(let book, _, _) = loaded {
-            if currentChapterIndex + 1 < book.spine.count {
+        if state == .finished, !isAdvancingChapter, let loaded, chaptersCount > 1 {
+            if currentChapterIndex + 1 < chaptersCount {
                 isAdvancingChapter = true
-                let advanced = loadEPUBChapter(
-                    book: book,
+                let advanced = loadMultiChapter(
+                    loaded: loaded,
                     startingAt: currentChapterIndex + 1,
                     direction: 1,
                     requestedSegment: 0,

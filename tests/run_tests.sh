@@ -62,6 +62,7 @@ TEST_BIN="$WORK_DIR/readpop_unit_tests"
     "$ROOT_DIR/Sources/ZipArchive.swift" \
     "$ROOT_DIR/Sources/EPUBParser.swift" \
     "$ROOT_DIR/Sources/MarkdownParser.swift" \
+    "$ROOT_DIR/Sources/PagedTextBook.swift" \
     "$ROOT_DIR/Sources/DocumentLoader.swift" \
     "$ROOT_DIR/Sources/LibraryStore.swift" \
     "$ROOT_DIR/Sources/TTSProviders.swift" \

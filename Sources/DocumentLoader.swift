@@ -30,6 +30,7 @@ enum DocumentLoadError: Error, LocalizedError, Sendable {
 
 enum LoadedDocument: Sendable {
     case epub(book: EPUBBook, fileURL: URL, contentHash: String)
+    case pagedText(book: PagedTextBook, fileURL: URL, contentHash: String)
     case single(
         kind: DocumentKind,
         title: String,
@@ -43,6 +44,7 @@ enum LoadedDocument: Sendable {
     var kind: DocumentKind {
         switch self {
         case .epub: return .epub
+        case .pagedText: return .plainText
         case .single(let kind, _, _, _, _, _, _): return kind
         }
     }
@@ -50,6 +52,7 @@ enum LoadedDocument: Sendable {
     var title: String {
         switch self {
         case .epub(let book, _, _): return book.title
+        case .pagedText(let book, _, _): return book.title
         case .single(_, let title, _, _, _, _, _): return title
         }
     }
@@ -57,6 +60,7 @@ enum LoadedDocument: Sendable {
     var author: String? {
         switch self {
         case .epub(let book, _, _): return book.author
+        case .pagedText: return nil
         case .single(_, _, let author, _, _, _, _): return author
         }
     }
@@ -64,6 +68,7 @@ enum LoadedDocument: Sendable {
     var fileURL: URL? {
         switch self {
         case .epub(_, let url, _): return url
+        case .pagedText(_, let url, _): return url
         case .single(_, _, _, let url, _, _, _): return url
         }
     }
@@ -71,12 +76,60 @@ enum LoadedDocument: Sendable {
     var contentHash: String {
         switch self {
         case .epub(_, _, let hash): return hash
+        case .pagedText(_, _, let hash): return hash
         case .single(_, _, _, _, let hash, _, _): return hash
         }
     }
 }
 
 enum TextEncodingHelper {
+    /// Detects the best text encoding from a leading file sample (handling UTF-8 truncated at chunk boundary).
+    static func detectEncoding(fromSample sample: Data) -> String.Encoding {
+        guard !sample.isEmpty else { return .utf8 }
+        if sample.count >= 3 && sample[0] == 0xEF && sample[1] == 0xBB && sample[2] == 0xBF {
+            return .utf8
+        }
+        if sample.count >= 2 && sample[0] == 0xFF && sample[1] == 0xFE {
+            return .utf16LittleEndian
+        }
+        if sample.count >= 2 && sample[0] == 0xFE && sample[1] == 0xFF {
+            return .utf16BigEndian
+        }
+        // Trim up to 3 trailing bytes in case the sample cut a multi-byte UTF-8 sequence mid-character.
+        for trim in 0...min(3, sample.count - 1) {
+            let slice = sample.prefix(sample.count - trim)
+            if String(data: slice, encoding: .utf8) != nil {
+                return .utf8
+            }
+        }
+        let gb18030 = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        let big5 = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.big5.rawValue)
+        )
+        let options: [StringEncodingDetectionOptionsKey: Any] = [
+            .suggestedEncodingsKey: [
+                gb18030,
+                big5,
+                String.Encoding.shiftJIS.rawValue,
+                String.Encoding.utf16.rawValue,
+                String.Encoding.isoLatin1.rawValue,
+            ]
+        ]
+        var converted: NSString?
+        let rawEnc = NSString.stringEncoding(
+            for: sample,
+            encodingOptions: options,
+            convertedString: &converted,
+            usedLossyConversion: nil
+        )
+        if rawEnc != 0 {
+            return String.Encoding(rawValue: rawEnc)
+        }
+        return String.Encoding(rawValue: gb18030)
+    }
+
     /// Decodes raw bytes to UTF-8 String, automatically handling UTF-8 (with/without BOM),
     /// UTF-16, GB18030 (Simplified Chinese), Big5 (Traditional Chinese), and Shift-JIS.
     static func decodeToUTF8(_ data: Data) -> String {
@@ -152,7 +205,7 @@ enum TextEncodingHelper {
 }
 
 enum DocumentLoader {
-    static let maxPlainTextBytes = 10 * 1024 * 1024 // 10 MB
+    static let maxPlainTextBytes = 100 * 1024 * 1024 // 100 MB (lazy paged above 128 KB)
 
     static let epubUTIs: [UTType] = [
         UTType("org.idpf.epub-container"),
@@ -279,16 +332,32 @@ enum DocumentLoader {
 
         case .markdown, .plainText:
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-            if let size = (attrs[.size] as? NSNumber)?.intValue, size > maxPlainTextBytes {
+            let fileSize = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            if fileSize > maxPlainTextBytes {
                 throw DocumentLoadError.fileTooLarge(url.lastPathComponent, maxPlainTextBytes / (1024 * 1024))
             }
+            // Sniff leading bytes before reading the whole file so huge binary files reject in <1ms.
+            if let fh = try? FileHandle(forReadingFrom: url) {
+                defer { try? fh.close() }
+                if let sample = try? fh.read(upToCount: 8192), TextEncodingHelper.looksLikeBinary(sample) {
+                    throw DocumentLoadError.binaryFileNotSupported(url.lastPathComponent)
+                }
+            }
+
+            let fallbackTitle = url.deletingPathExtension().lastPathComponent
+
+            // Large or multi-chapter plain-text files use lazy paged loading (matching EPUB performance).
+            if kind == .plainText, let pagedBook = try PagedTextBook.openIfMultiSection(url: url, title: fallbackTitle) {
+                let hash = computeFastFileFingerprint(fileURL: url, fileSize: UInt64(max(0, fileSize)))
+                return .pagedText(book: pagedBook, fileURL: url, contentHash: hash)
+            }
+
             let data = try Data(contentsOf: url)
             if TextEncodingHelper.looksLikeBinary(data) {
                 throw DocumentLoadError.binaryFileNotSupported(url.lastPathComponent)
             }
             let decoded = TextEncodingHelper.decodeToUTF8(data)
             let contentHash = TextSegmenter.sha256Hex(decoded)
-            let fallbackTitle = url.deletingPathExtension().lastPathComponent
 
             if kind == .markdown {
                 let parsed = MarkdownParser.parse(decoded)
@@ -335,6 +404,26 @@ enum DocumentLoader {
             return firstLine
         }
         return String(firstLine.prefix(35)) + "…"
+    }
+
+    /// Fast, deterministic fingerprint for large text files (hashes head 64KB + tail 64KB + file size).
+    private static func computeFastFileFingerprint(fileURL: URL, fileSize: UInt64) -> String {
+        var hasher = SHA256()
+        if let fh = try? FileHandle(forReadingFrom: fileURL) {
+            defer { try? fh.close() }
+            if let head = try? fh.read(upToCount: 65536) {
+                hasher.update(data: head)
+            }
+            if fileSize > 65536 {
+                try? fh.seek(toOffset: fileSize - 65536)
+                if let tail = try? fh.read(upToCount: 65536) {
+                    hasher.update(data: tail)
+                }
+            }
+        }
+        var le = fileSize.littleEndian
+        withUnsafeBytes(of: &le) { hasher.update(bufferPointer: $0) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Fast, deterministic fingerprint for an EPUB (hashes OPF + metadata + file size, avoiding hashing 50MB of images).
