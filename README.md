@@ -21,7 +21,7 @@
   <img src="docs/assets/dark.png" alt="ReadPop Dark Mode" width="375" />
 </p>
 
-**ReadPop** is a lightweight, pure native Swift / AppKit TTS reader for macOS. No Electron, no Python launcher, no background daemon, and no subscription — select text or a file (`.epub`, `.md`, `.txt`, or any plain text) anywhere on macOS, press **`Control + S`**, follow along with optically centered sentence highlighting, save long-form reads to your built-in **Library (`⌘D`)** with automatic chapter & sentence progress resume, and press **`Esc`** to exit cleanly.
+**ReadPop** is a lightweight, pure native Swift / AppKit TTS reader for macOS. No Electron, no Python launcher, no background daemon, and no subscription — select text or a file (`.epub`, `.md`, `.txt`, or any plain text) anywhere on macOS, press **`Control + S`**, follow along with continuous scrolling and optically centered sentence highlighting, save long-form reads to your built-in **Library** with automatic chapter & sentence progress resume, and press **`Esc`** to exit cleanly.
 
 ---
 
@@ -49,7 +49,7 @@ export PATH="$HOME/.local/bin:$PATH"  # Make readpop available in this shell
 
 1. **Select text** in any app or **select a file** (`.epub`, `.md`, plain text) in Finder and press **`Control + S` (`⌃S`)** — or **copy text / a file** anywhere and press **`Control + Shift + S` (`⌃⇧S`)** to read the clipboard. You can also drag files onto ReadPop, use Finder **Open With**, or open **ReadPop** via Spotlight to browse your **Library**.
 2. The floating reader pops up and begins speaking immediately.
-3. Press **`Space`** to pause/resume, **click any sentence** to jump, **`⌘D`** to save to your **Library** (with automatic progress resume), **`⌘L`** to toggle **Library**, **`[` / `]`** for `0.5×`–`3.0×` speed, **`⋯`** for text size (`12–28 pt`) / UI language / config, or **`Esc`** to close with zero background processes left behind.
+3. Press **`Space`** to pause/resume, **click any sentence** to jump, use the top-right bookmark/Library icons to save & resume books, **`[` / `]`** for `0.5×`–`3.0×` speed, **`⋯`** for text size (`12–28 pt`) / UI language / config, or **`Esc`** to close with zero background processes left behind.
 
 > [!NOTE]
 > **If `⌃S` or `⌃⇧S` doesn't trigger immediately in an already-open app:** Switch apps once (or reopen that app) so macOS reloads updated Services shortcuts. In Electron panes or custom PDF viewers that don't expose selections to macOS Services, copy the text and press **`Control + Shift + S` (`⌃⇧S`)** (or run `readpop --clipboard`).
@@ -94,7 +94,7 @@ readpop --bind-shortcut "control+shift+l" --clipboard
 
 ## Highlights
 
-- **EPUB, Markdown & Plain-Text Reading + Self-Contained Library**: Pure-Swift zero-dependency EPUB 2/3 & Apple Books `.epub/` parser (lazy ZIP decompression via Apple `Compression` + system `libxml2`), rich native typography, searchable hierarchical Table of Contents, seamless cross-chapter playback, and a built-in **Library** (`⌘L` / Spotlight) with explicit bookmarking (`⌘D`) that keeps a self-contained copy and resumes your exact chapter & sentence even if the original file is moved or deleted.
+- **EPUB, Markdown & Large TXT Reading + Self-Contained Library**: Pure-Swift zero-dependency EPUB 2/3 & Apple Books `.epub/` parser (lazy ZIP decompression via Apple `Compression` + system `libxml2`) and lazy chapter-paged TXT reader (up to 100 MB with automatic chapter indexing), continuous sliding-window scrolling across chapters, searchable hierarchical Table of Contents, and a built-in **Library** (open via Spotlight or top-right icon) that keeps a self-contained copy and resumes your exact chapter & sentence even if the original file is moved or deleted.
 - **Native macOS Craft**: Built on `NSPanel` and `NSVisualEffectView` with crisp Light/Dark Mode adaptation, `LSUIElement` (no Dock clutter), saved window geometry, and an unobtrusive **`⋯`** menu for text size, live **8-language UI** (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `es`, `fr`, `de`), and opening `config.json`.
 - **Zero-Reflow Follow-Along**: Keeps natural paragraph rhythm, dims completed sentences, optically centers text inside per-line rounded highlight pills (even across multi-line wraps), previews sentence boundaries on hover, and yields auto-scroll whenever you scroll manually.
 - **Real Playback Control**: Instant `Space` pause/resume via `AVAudioPlayer`, click any sentence to jump, sentence/paragraph stepping, `0.5×`–`3.0×` live speed control, unified `Name (CODE)` voices (`Emma (EN)`, `Yunxi (ZH)`, `Nanami (JA)`, etc.), and parallel lookahead prefetch.
@@ -151,11 +151,8 @@ readpop --version                             # Print version
 | `Space` | Pause / Resume |
 | Click any sentence | Jump immediately to that sentence |
 | Drag / Double-click + `⌘C` | Select text and copy (`⌘C` with no selection copies current sentence; `⌘A` selects all) |
-| `⌘D` | Add / remove current document or excerpt in Library |
-| `⌘L` | Toggle between Reader and Library (keeps playback running) |
-| `←` / `→` | Previous sentence (restarts current if >1.8s elapsed) / Next sentence |
-| `↑` / `↓` | Previous / Next paragraph |
-| `⌥←` / `⌥→` | Previous / Next chapter (in multi-chapter EPUBs) |
+| `←` / `→` | Previous sentence (restarts current if >1.8s elapsed) / Next sentence (crosses chapters seamlessly) |
+| `↑` / `↓` | Previous / Next paragraph (crosses chapters seamlessly) |
 | `[` / `]` | Decrease / Increase speed (`0.5×` – `3.0×`, step `0.25×`) |
 | `⌘+` / `⌘-` / `⌘0` | Increase / Decrease / Reset text size (`12–28 pt`) |
 | `⌘,` | Open `~/.config/readpop/config.json` |

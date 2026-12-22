@@ -68,6 +68,7 @@ TEST_BIN="$WORK_DIR/readpop_unit_tests"
     "$ROOT_DIR/Sources/TTSProviders.swift" \
     "$ROOT_DIR/Sources/TTSEngine.swift" \
     "$ROOT_DIR/Sources/ReadingSession.swift" \
+    "$ROOT_DIR/Sources/ChapterWindowModel.swift" \
     "$ROOT_DIR/Sources/CLIDispatcher.swift" \
     "$ROOT_DIR/tests/UnitTests.swift"
 

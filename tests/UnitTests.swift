@@ -2251,6 +2251,52 @@ enum ReadPopUnitTests {
             }
         }
 
+        await runner.run("ChapterWindowModel sliding window append, prepend, trim & O(log N) hit-testing") {
+            let d1 = TextSegmenter.segmentPlainText("第一章第一句。\n第一章第二句。")
+            let d2 = TextSegmenter.segmentPlainText("第二章第一句。\n第二章第二句。")
+            let d3 = TextSegmenter.segmentPlainText("第三章第一句。")
+            let d4 = TextSegmenter.segmentPlainText("第四章第一句。")
+            let d5 = TextSegmenter.segmentPlainText("第五章第一句。")
+            let d6 = TextSegmenter.segmentPlainText("第六章第一句。")
+
+            var model = ChapterWindowModel()
+            model.reset(with: [(2, "Ch2", d2), (3, "Ch3", d3)])
+            try expectEqual(model.chapters.count, 2)
+            try expectEqual(model.chapters[0].baseUTF16Offset, 0)
+            let expectedCh3Offset = (d2.displayText as NSString).length + ChapterWindowModel.separatorUTF16Length
+            try expectEqual(model.chapters[1].baseUTF16Offset, expectedCh3Offset)
+
+            // Prepend Ch1 -> shifts Ch2 and Ch3 offsets cleanly
+            let prep = try expectNotNil(model.prepend(chapterIndex: 1, title: "Ch1", document: d1))
+            let expectedShift = (d1.displayText as NSString).length + ChapterWindowModel.separatorUTF16Length
+            try expectEqual(prep.insertedUTF16Length, expectedShift)
+            try expectEqual(model.chapters[0].chapterIndex, 1)
+            try expectEqual(model.chapters[1].baseUTF16Offset, expectedShift)
+
+            // Hit-testing finds exact chapterIndex + segmentIndex across combined UTF-16 space
+            let ch2Seg1Range = try expectNotNil(model.combinedRange(chapterIndex: 2, segmentIndex: 1))
+            let hit = try expectNotNil(model.segment(containing: ch2Seg1Range.location + 1))
+            try expectEqual(hit.chapterIndex, 2)
+            try expectEqual(hit.segmentIndex, 1)
+
+            // Append past maxWindowChapters (5) and verify trimFirst protects active chapter
+            _ = model.append(chapterIndex: 4, title: "Ch4", document: d4)
+            _ = model.append(chapterIndex: 5, title: "Ch5", document: d5)
+            _ = model.append(chapterIndex: 6, title: "Ch6", document: d6)
+            try expectEqual(model.chapters.count, 6)
+
+            // If Ch1 is protected, trimFirst must refuse to evict it
+            try expectNil(model.trimFirst(protectedChapterIndex: 1))
+
+            // If Ch4 is active, trimFirst evicts Ch1 and re-zeroes Ch2 at offset 0
+            let removed = try expectNotNil(model.trimFirst(protectedChapterIndex: 4))
+            try expectEqual(removed.location, 0)
+            try expectEqual(removed.length, expectedShift)
+            try expectEqual(model.chapters.count, 5)
+            try expectEqual(model.chapters[0].chapterIndex, 2)
+            try expectEqual(model.chapters[0].baseUTF16Offset, 0)
+        }
+
         await runner.run("L10n Library & Chapter strings are non-empty across all 8 languages") {
             for lang in AppLanguage.allCases {
                 let s = L10n(language: lang)

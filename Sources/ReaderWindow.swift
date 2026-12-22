@@ -200,9 +200,9 @@ private final class PlayPauseButton: NSButton {
 
 @MainActor
 private final class ReaderTextView: NSTextView {
-    var onClickSegment: ((Int) -> Void)?
+    var onClickSegment: ((Int, Int) -> Void)?
     var onKeyAction: ((NSEvent) -> Bool)?
-    private var segments: [TextSegment] = []
+    private var segments: [WindowSegmentRef] = []
     private var hoverTrackingArea: NSTrackingArea?
     private var hoveredSegmentIndex: Int? {
         didSet {
@@ -268,7 +268,7 @@ private final class ReaderTextView: NSTextView {
                let hoverIdx = hoveredSegmentIndex,
                hoverIdx >= 0,
                hoverIdx < segments.count {
-                let hoverRange = segments[hoverIdx].displayRange
+                let hoverRange = segments[hoverIdx].combinedRange
                 if hoverRange != activeRange {
                     let hoverColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.08 : 0.055)
                     drawPill(
@@ -404,45 +404,45 @@ private final class ReaderTextView: NSTextView {
         var hi = segments.count - 1
         while lo <= hi {
             let mid = (lo + hi) >> 1
-            let r = segments[mid].displayRange
+            let r = segments[mid].combinedRange
             if charIdx < r.location {
                 hi = mid - 1
             } else if charIdx >= NSMaxRange(r) {
                 lo = mid + 1
             } else {
-                return segments[mid].index
+                return mid
             }
         }
         return nil
     }
 
-    private func nearestSegmentIndex(to charIdx: Int) -> Int? {
+    private func nearestSegment(to charIdx: Int) -> WindowSegmentRef? {
         guard !segments.isEmpty else { return nil }
         if let exact = binarySearchSegment(containing: charIdx) {
-            return exact
+            return segments[exact]
         }
         var lo = 0
         var hi = segments.count - 1
         while lo < hi {
             let mid = (lo + hi) >> 1
-            if segments[mid].displayRange.location < charIdx {
+            if segments[mid].combinedRange.location < charIdx {
                 lo = mid + 1
             } else {
                 hi = mid
             }
         }
         let candidates = [max(0, lo - 1), lo]
-        var bestIdx = segments[candidates[0]].index
+        var best = segments[candidates[0]]
         var bestDist = Int.max
         for idx in candidates {
-            let r = segments[idx].displayRange
+            let r = segments[idx].combinedRange
             let dist = charIdx < r.location ? (r.location - charIdx) : max(0, charIdx - NSMaxRange(r))
             if dist < bestDist {
                 bestDist = dist
-                bestIdx = segments[idx].index
+                best = segments[idx]
             }
         }
-        return bestIdx
+        return best
     }
 
     private func exactSegmentIndex(at viewPoint: NSPoint) -> Int? {
@@ -481,7 +481,7 @@ private final class ReaderTextView: NSTextView {
         return binarySearchSegment(containing: charIdx)
     }
 
-    func setSegments(_ segments: [TextSegment]) {
+    func setWindowSegments(_ segments: [WindowSegmentRef]) {
         self.segments = segments
         self.hoveredSegmentIndex = nil
     }
@@ -512,8 +512,8 @@ private final class ReaderTextView: NSTextView {
         guard !segments.isEmpty else { return }
         let point = convert(downLocation, from: nil)
         let charIdx = characterIndexForInsertion(at: point)
-        if let idx = nearestSegmentIndex(to: charIdx) {
-            onClickSegment?(idx)
+        if let seg = nearestSegment(to: charIdx) {
+            onClickSegment?(seg.chapterIndex, seg.segmentIndex)
         }
     }
 }
@@ -618,13 +618,17 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     // State
     private var viewMode: ViewMode = .reader
     private var currentDoc: SegmentedDocument?
-    private var renderedDocHash: String?
+    private var windowModel = ChapterWindowModel()
+    private var renderedDocGeneration: UInt64 = 0
     private var renderedFontSize: CGFloat = 0
     private var renderedDarkAppearance: Bool?
+    private var lastRenderedActiveChapter: Int?
     private var lastRenderedActiveIndex: Int?
     private var lastRenderedFinished: Bool = false
+    private var lastHighlightedChapter: Int?
     private var lastHighlightedIndex: Int?
     private var lastManualScrollTime: Date = .distantPast
+    private var isMutatingScrollWindow = false
     private var currentFontSize: CGFloat
     private var isAlwaysOnTop: Bool
     private var pulseTimer: Timer?
@@ -1193,9 +1197,10 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             self.updateBookmarkButton()
         }
 
-        textView.onClickSegment = { [weak self] index in
-            self?.lastManualScrollTime = .distantPast
-            self?.engine.jumpTo(index: index, autoPlay: true)
+        textView.onClickSegment = { [weak self] chapterIndex, segmentIndex in
+            guard let self else { return }
+            self.lastManualScrollTime = .distantPast
+            self.session.jumpToChapter(chapterIndex, segmentIndex: segmentIndex, autoPlay: true)
         }
         textView.onKeyAction = { [weak self] event in
             self?.handleKeyDown(event) ?? false
@@ -1226,6 +1231,14 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             selector: #selector(handleUserScroll),
             name: NSScrollView.willStartLiveScrollNotification,
             object: scrollView
+        )
+
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
         )
 
         NotificationCenter.default.addObserver(
@@ -1280,20 +1293,23 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     private func handleSessionChanged() {
         let newDoc = session.currentDocument
-        let docChanged = newDoc?.contentHash != currentDoc?.contentHash || newDoc?.displayText != currentDoc?.displayText
+        let newGen = session.documentGeneration
+        let activeChapter = session.currentChapterIndex
+        let sameBook = (newGen == renderedDocGeneration)
+        let alreadyMounted = sameBook && windowModel.contains(chapterIndex: activeChapter)
+
         currentDoc = newDoc
         if let doc = newDoc {
-            if docChanged {
+            if !alreadyMounted {
+                lastHighlightedChapter = nil
                 lastHighlightedIndex = nil
                 lastManualScrollTime = .distantPast
-                textView.setSegments(doc.segments)
+                rebuildWindowAroundActiveChapter(activeChapter: activeChapter, activeDoc: doc)
+            } else {
+                // Active chapter is already mounted in the continuous window:
+                // ensure immediate neighbors are loaded without flashing or rebuilding the canvas.
+                ensureImmediateNeighborsMounted(around: activeChapter)
                 renderTextAttributes(activeIndex: engine.state.activeIndex, finished: engine.state == .finished)
-                if let active = engine.state.activeIndex, active > 0 {
-                    scrollToSegmentIfAppropriate(active)
-                } else {
-                    scrollView.contentView.scroll(to: .zero)
-                    scrollView.reflectScrolledClipView(scrollView.contentView)
-                }
             }
         }
         libraryView.setActiveItemID(session.activeLibraryItemID)
@@ -1301,6 +1317,302 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         updateChapterBar()
         updateViewModeUI()
         handleStateChange(engine.state)
+    }
+
+    private func rebuildWindowAroundActiveChapter(activeChapter: Int, activeDoc: SegmentedDocument) {
+        var initial: [(chapterIndex: Int, title: String, document: SegmentedDocument)] = []
+        if session.chaptersCount > 1,
+           let prev = session.adjacentReadableChapter(from: activeChapter, direction: -1) {
+            initial.append(prev)
+        }
+        initial.append((activeChapter, session.currentChapterTitle, activeDoc))
+        if session.chaptersCount > 1,
+           let next = session.adjacentReadableChapter(from: activeChapter, direction: 1) {
+            initial.append(next)
+        }
+
+        windowModel.reset(with: initial)
+        textView.setWindowSegments(windowModel.segments)
+        renderedDocGeneration = session.documentGeneration
+        lastRenderedActiveChapter = nil
+        lastRenderedActiveIndex = nil
+        lastRenderedFinished = false
+
+        renderFullWindowAttributedString(
+            activeChapter: activeChapter,
+            activeIndex: engine.state.activeIndex,
+            finished: engine.state == .finished
+        )
+
+        // Position scroll cleanly at the active segment (or start of active chapter, NOT the prepended previous chapter).
+        let targetSeg = engine.state.activeIndex ?? 0
+        scrollImmediatelyTo(chapterIndex: activeChapter, segmentIndex: targetSeg)
+    }
+
+    private func ensureImmediateNeighborsMounted(around activeChapter: Int) {
+        guard session.chaptersCount > 1 else { return }
+        if windowModel.lastChapterIndex == activeChapter {
+            appendNextChapterIfNeeded()
+        }
+        if windowModel.firstChapterIndex == activeChapter {
+            prependPreviousChapterIfNeeded()
+        }
+    }
+
+    @objc private func handleScrollBoundsChanged() {
+        guard !isMutatingScrollWindow,
+              viewMode == .reader,
+              session.chaptersCount > 1,
+              !windowModel.isEmpty else {
+            return
+        }
+        let visible = scrollView.documentVisibleRect
+        let docHeight = textView.bounds.height
+        guard docHeight > 0 else { return }
+
+        if visible.maxY >= docHeight - 450 {
+            appendNextChapterIfNeeded()
+        } else if visible.minY <= 350 {
+            prependPreviousChapterIfNeeded()
+        }
+    }
+
+    private func appendNextChapterIfNeeded() {
+        guard !isMutatingScrollWindow,
+              let lastCh = windowModel.lastChapterIndex,
+              let next = session.adjacentReadableChapter(from: lastCh, direction: 1),
+              let storage = textView.textStorage else {
+            return
+        }
+
+        isMutatingScrollWindow = true
+        defer { isMutatingScrollWindow = false }
+
+        guard let insertion = windowModel.append(
+            chapterIndex: next.chapterIndex,
+            title: next.title,
+            document: next.document
+        ) else {
+            return
+        }
+
+        let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
+        let readColor = Self.dynamicInk(lightAlpha: 0.42, darkAlpha: 0.44)
+        let baseColor = next.chapterIndex < session.currentChapterIndex ? readColor : upcomingColor
+        let chapterAttr = buildBaseAttributedString(for: next.document, baseColor: baseColor, addChapterTopGap: true)
+
+        storage.beginEditing()
+        if insertion.needsLeadingSeparator {
+            storage.append(makeChapterSeparatorAttributedString())
+        }
+        storage.append(chapterAttr)
+        storage.endEditing()
+
+        textView.setWindowSegments(windowModel.segments)
+
+        // Trim leading chapter if window grew past cap and leading chapter is safely above viewport & not playing.
+        if windowModel.chapters.count > ChapterWindowModel.maxWindowChapters,
+           let first = windowModel.chapters.first,
+           first.chapterIndex != session.currentChapterIndex,
+           windowModel.chapters.count >= 2,
+           let secondOffset = windowModel.chapters.dropFirst().first?.baseUTF16Offset,
+           let layoutManager = textView.layoutManager,
+           let textContainer = textView.textContainer {
+            let visible = scrollView.documentVisibleRect
+            let secondY = characterMinY(at: secondOffset, layoutManager: layoutManager, textContainer: textContainer)
+            if secondY < visible.minY - 250 {
+                trimLeadingChapterPreservingScroll(protectedChapterIndex: session.currentChapterIndex)
+            }
+        }
+    }
+
+    private func prependPreviousChapterIfNeeded() {
+        guard !isMutatingScrollWindow,
+              let firstCh = windowModel.firstChapterIndex,
+              let prev = session.adjacentReadableChapter(from: firstCh, direction: -1),
+              let storage = textView.textStorage,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return
+        }
+
+        isMutatingScrollWindow = true
+        defer { isMutatingScrollWindow = false }
+
+        let visibleBefore = scrollView.documentVisibleRect
+        let anchorChar = topVisibleCharacterIndex(
+            in: visibleBefore,
+            layoutManager: layoutManager,
+            textContainer: textContainer
+        )
+        let oldAnchorY = characterMinY(at: anchorChar, layoutManager: layoutManager, textContainer: textContainer)
+        let offsetFromTop = oldAnchorY - visibleBefore.minY
+
+        guard let prepended = windowModel.prepend(
+            chapterIndex: prev.chapterIndex,
+            title: prev.title,
+            document: prev.document
+        ) else {
+            return
+        }
+
+        let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
+        let readColor = Self.dynamicInk(lightAlpha: 0.42, darkAlpha: 0.44)
+        let baseColor = prev.chapterIndex < session.currentChapterIndex ? readColor : upcomingColor
+        let chapterAttr = buildBaseAttributedString(for: prev.document, baseColor: baseColor, addChapterTopGap: false)
+        if prepended.needsTrailingSeparator {
+            chapterAttr.append(makeChapterSeparatorAttributedString())
+        }
+
+        // Preserve any active user selection across the prepend shift.
+        let shiftedSelection: [NSValue] = textView.selectedRanges.map { val in
+            let r = val.rangeValue
+            return NSValue(range: NSRange(location: r.location + prepended.insertedUTF16Length, length: r.length))
+        }
+
+        storage.beginEditing()
+        // Add chapter top breathing space to what used to be the first chapter.
+        if windowModel.chapters.count >= 2 {
+            let oldFirst = windowModel.chapters[1]
+            applyChapterTopGap(to: storage, chapterStartOffset: oldFirst.baseUTF16Offset, doc: oldFirst.document)
+        }
+        storage.insert(chapterAttr, at: 0)
+        storage.endEditing()
+
+        textView.setWindowSegments(windowModel.segments)
+        if let active = engine.state.activeIndex, engine.state != .finished {
+            textView.activeRange = windowModel.combinedRange(chapterIndex: session.currentChapterIndex, segmentIndex: active)
+        }
+        if !shiftedSelection.isEmpty {
+            textView.selectedRanges = shiftedSelection
+        }
+
+        let newAnchorChar = min(max(0, anchorChar + prepended.insertedUTF16Length), max(0, storage.length - 1))
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: newAnchorChar + 1))
+        let newAnchorY = characterMinY(at: newAnchorChar, layoutManager: layoutManager, textContainer: textContainer)
+        let targetY = max(0, newAnchorY - offsetFromTop)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        // Trim trailing chapter if window grew past cap and trailing chapter is safely below viewport & not playing.
+        if windowModel.chapters.count > ChapterWindowModel.maxWindowChapters,
+           let last = windowModel.chapters.last,
+           last.chapterIndex != session.currentChapterIndex {
+            let visibleNow = scrollView.documentVisibleRect
+            let lastY = characterMinY(at: last.baseUTF16Offset, layoutManager: layoutManager, textContainer: textContainer)
+            if lastY > visibleNow.maxY + 250,
+               let removeRange = windowModel.trimLast(protectedChapterIndex: session.currentChapterIndex),
+               NSMaxRange(removeRange) <= storage.length {
+                storage.beginEditing()
+                storage.deleteCharacters(in: removeRange)
+                storage.endEditing()
+                textView.setWindowSegments(windowModel.segments)
+            }
+        }
+    }
+
+    private func trimLeadingChapterPreservingScroll(protectedChapterIndex: Int) {
+        guard let storage = textView.textStorage,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return
+        }
+        let visibleBefore = scrollView.documentVisibleRect
+        let anchorChar = topVisibleCharacterIndex(
+            in: visibleBefore,
+            layoutManager: layoutManager,
+            textContainer: textContainer
+        )
+        let oldAnchorY = characterMinY(at: anchorChar, layoutManager: layoutManager, textContainer: textContainer)
+        let offsetFromTop = oldAnchorY - visibleBefore.minY
+
+        guard let removeRange = windowModel.trimFirst(protectedChapterIndex: protectedChapterIndex),
+              NSMaxRange(removeRange) <= storage.length,
+              anchorChar >= removeRange.length else {
+            return
+        }
+
+        let shiftedSelection: [NSValue] = textView.selectedRanges.compactMap { val in
+            let r = val.rangeValue
+            guard r.location >= removeRange.length else { return nil }
+            return NSValue(range: NSRange(location: r.location - removeRange.length, length: r.length))
+        }
+
+        storage.beginEditing()
+        storage.deleteCharacters(in: removeRange)
+        storage.endEditing()
+
+        textView.setWindowSegments(windowModel.segments)
+        if let active = engine.state.activeIndex, engine.state != .finished {
+            textView.activeRange = windowModel.combinedRange(chapterIndex: session.currentChapterIndex, segmentIndex: active)
+        }
+        if !shiftedSelection.isEmpty {
+            textView.selectedRanges = shiftedSelection
+        }
+
+        let newAnchorChar = max(0, min(anchorChar - removeRange.length, max(0, storage.length - 1)))
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: newAnchorChar + 1))
+        let newAnchorY = characterMinY(at: newAnchorChar, layoutManager: layoutManager, textContainer: textContainer)
+        let targetY = max(0, newAnchorY - offsetFromTop)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    private func topVisibleCharacterIndex(
+        in visibleRect: NSRect,
+        layoutManager: NSLayoutManager,
+        textContainer: NSTextContainer
+    ) -> Int {
+        let storageLen = textView.textStorage?.length ?? 0
+        guard storageLen > 0 else { return 0 }
+        let containerY = max(0, visibleRect.minY - textView.textContainerInset.height)
+        var frac: CGFloat = 0
+        let glyphIdx = layoutManager.glyphIndex(
+            for: NSPoint(x: 0, y: containerY),
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: &frac
+        )
+        guard glyphIdx < layoutManager.numberOfGlyphs else { return max(0, storageLen - 1) }
+        return min(storageLen - 1, layoutManager.characterIndexForGlyph(at: glyphIdx))
+    }
+
+    private func characterMinY(
+        at charIndex: Int,
+        layoutManager: NSLayoutManager,
+        textContainer: NSTextContainer
+    ) -> CGFloat {
+        let storageLen = textView.textStorage?.length ?? 0
+        guard storageLen > 0 else { return 0 }
+        let clamped = max(0, min(storageLen - 1, charIndex))
+        let range = NSRange(location: clamped, length: 1)
+        layoutManager.ensureLayout(forCharacterRange: range)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return 0 }
+        let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        return rect.origin.y + textView.textContainerInset.height
+    }
+
+    private func makeChapterSeparatorAttributedString() -> NSAttributedString {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 0
+        p.paragraphSpacing = 0
+        return NSAttributedString(
+            string: ChapterWindowModel.separator,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 8),
+                .paragraphStyle: p,
+            ]
+        )
+    }
+
+    private func applyChapterTopGap(to storage: NSMutableAttributedString, chapterStartOffset: Int, doc: SegmentedDocument) {
+        let firstLen = doc.blocks.first?.displayRange.length ?? min(1, (doc.displayText as NSString).length)
+        guard firstLen > 0, chapterStartOffset + firstLen <= storage.length else { return }
+        let range = NSRange(location: chapterStartOffset, length: firstLen)
+        let existing = (storage.attribute(.paragraphStyle, at: chapterStartOffset, effectiveRange: nil) as? NSParagraphStyle)
+        let mutable = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        mutable.paragraphSpacingBefore = max(mutable.paragraphSpacingBefore, 26)
+        storage.addAttribute(.paragraphStyle, value: mutable, range: range)
     }
 
     private func updateViewModeUI() {
@@ -1529,9 +1841,11 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     private func updateHighlightAndScroll(activeIndex: Int, finished: Bool) {
         renderTextAttributes(activeIndex: activeIndex, finished: finished)
-        if lastHighlightedIndex != activeIndex {
+        let activeChapter = session.currentChapterIndex
+        if lastHighlightedChapter != activeChapter || lastHighlightedIndex != activeIndex {
+            lastHighlightedChapter = activeChapter
             lastHighlightedIndex = activeIndex
-            scrollToSegmentIfAppropriate(activeIndex)
+            scrollToSegmentIfAppropriate(chapterIndex: activeChapter, segmentIndex: activeIndex)
         }
     }
 
@@ -1595,7 +1909,11 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func buildBaseAttributedString(for doc: SegmentedDocument, baseColor: NSColor) -> NSMutableAttributedString {
+    private func buildBaseAttributedString(
+        for doc: SegmentedDocument,
+        baseColor: NSColor,
+        addChapterTopGap: Bool = false
+    ) -> NSMutableAttributedString {
         let isDark = isDarkAppearance
         let bodyFont = makeBodyFont(size: currentFontSize, weight: .regular)
         textView.activeFont = bodyFont
@@ -1615,9 +1933,10 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         )
 
         let totalLen = attributed.length
-        for block in doc.blocks {
+        for (blockIdx, block) in doc.blocks.enumerated() {
             let range = block.displayRange
             guard range.location >= 0, NSMaxRange(range) <= totalLen, range.length > 0 else { continue }
+            let extraTopGap: CGFloat = (addChapterTopGap && blockIdx == 0) ? 26 : 0
 
             var blockFontSize = currentFontSize
             switch block.kind {
@@ -1633,7 +1952,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 let headingFont = makeBodyFont(size: blockFontSize, weight: .semibold)
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = round(blockFontSize * 0.36)
-                p.paragraphSpacingBefore = range.location == 0 ? 0 : round(currentFontSize * (level == 1 ? 1.1 : 0.85))
+                p.paragraphSpacingBefore = (range.location == 0 ? 0 : round(currentFontSize * (level == 1 ? 1.1 : 0.85))) + extraTopGap
                 p.paragraphSpacing = round(currentFontSize * 0.55)
                 p.lineBreakMode = .byWordWrapping
                 attributed.addAttributes([.font: headingFont, .paragraphStyle: p], range: range)
@@ -1641,6 +1960,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             case .blockquote:
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = round(currentFontSize * 0.50)
+                p.paragraphSpacingBefore = extraTopGap
                 p.paragraphSpacing = round(currentFontSize * 0.72)
                 p.firstLineHeadIndent = 14
                 p.headIndent = 14
@@ -1650,6 +1970,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             case .listItem:
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = round(currentFontSize * 0.48)
+                p.paragraphSpacingBefore = extraTopGap
                 p.paragraphSpacing = round(currentFontSize * 0.48)
                 p.firstLineHeadIndent = 2
                 p.headIndent = 18
@@ -1661,6 +1982,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 let mono = NSFont.monospacedSystemFont(ofSize: monoSize, weight: .regular)
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = round(monoSize * 0.35)
+                p.paragraphSpacingBefore = extraTopGap
                 p.paragraphSpacing = round(currentFontSize * 0.72)
                 p.firstLineHeadIndent = 10
                 p.headIndent = 10
@@ -1669,7 +1991,11 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 attributed.addAttributes([.font: mono, .paragraphStyle: p, .backgroundColor: bg], range: range)
 
             case .paragraph:
-                break
+                if extraTopGap > 0 {
+                    let p = bodyPara.mutableCopy() as! NSMutableParagraphStyle
+                    p.paragraphSpacingBefore = extraTopGap
+                    attributed.addAttribute(.paragraphStyle, value: p, range: range)
+                }
             }
 
             if case .codeBlock = block.kind {
@@ -1683,111 +2009,196 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         return attributed
     }
 
+    private func renderFullWindowAttributedString(activeChapter: Int, activeIndex: Int?, finished: Bool) {
+        let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
+        let finishedColor = Self.dynamicInk(lightAlpha: 0.72, darkAlpha: 0.74)
+        let readColor = Self.dynamicInk(lightAlpha: 0.42, darkAlpha: 0.44)
+        let activeColor = Self.dynamicInk(lightAlpha: 0.96, darkAlpha: 1.0)
+        let isDark = isDarkAppearance
+
+        let combined = NSMutableAttributedString()
+        for (i, ch) in windowModel.chapters.enumerated() {
+            if i > 0 {
+                combined.append(makeChapterSeparatorAttributedString())
+            }
+            let baseColor: NSColor
+            if finished && ch.chapterIndex == activeChapter {
+                baseColor = finishedColor
+            } else if ch.chapterIndex < activeChapter {
+                baseColor = readColor
+            } else {
+                baseColor = upcomingColor
+            }
+            let chAttr = buildBaseAttributedString(
+                for: ch.document,
+                baseColor: baseColor,
+                addChapterTopGap: i > 0
+            )
+            if ch.chapterIndex == activeChapter, let active = activeIndex, !finished {
+                for seg in ch.document.segments {
+                    if seg.index < active {
+                        chAttr.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
+                    } else if seg.index == active {
+                        chAttr.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+                    } else {
+                        break
+                    }
+                }
+            }
+            combined.append(chAttr)
+        }
+
+        let preserveSelection = (renderedDocGeneration == session.documentGeneration) ? textView.selectedRanges : []
+        isMutatingScrollWindow = true
+        textView.textStorage?.setAttributedString(combined)
+        isMutatingScrollWindow = false
+
+        if !preserveSelection.isEmpty,
+           let maxLen = textView.textStorage?.length,
+           preserveSelection.allSatisfy({ NSMaxRange($0.rangeValue) <= maxLen }) {
+            textView.selectedRanges = preserveSelection
+        } else {
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+        }
+
+        textView.activeRange = activeIndex.flatMap { idx in
+            finished ? nil : windowModel.combinedRange(chapterIndex: activeChapter, segmentIndex: idx)
+        }
+
+        renderedDocGeneration = session.documentGeneration
+        renderedFontSize = currentFontSize
+        renderedDarkAppearance = isDark
+        lastRenderedActiveChapter = activeChapter
+        lastRenderedActiveIndex = activeIndex
+        lastRenderedFinished = finished
+        textView.needsDisplay = true
+    }
+
     private func renderTextAttributes(activeIndex: Int?, finished: Bool) {
-        guard let doc = currentDoc else { return }
+        guard !windowModel.isEmpty else { return }
+        let activeChapter = session.currentChapterIndex
+        let isDark = isDarkAppearance
+        let storage = textView.textStorage
+
+        let sameRenderedBase = storage != nil
+            && renderedDocGeneration == session.documentGeneration
+            && abs(renderedFontSize - currentFontSize) < 0.01
+            && renderedDarkAppearance == isDark
+            && storage?.length == windowModel.totalUTF16Length
+            && windowModel.contains(chapterIndex: activeChapter)
+
+        if !sameRenderedBase {
+            renderFullWindowAttributedString(activeChapter: activeChapter, activeIndex: activeIndex, finished: finished)
+            return
+        }
+
+        guard let storage else { return }
 
         let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
         let finishedColor = Self.dynamicInk(lightAlpha: 0.72, darkAlpha: 0.74)
         let readColor = Self.dynamicInk(lightAlpha: 0.42, darkAlpha: 0.44)
         let activeColor = Self.dynamicInk(lightAlpha: 0.96, darkAlpha: 1.0)
 
-        let baseColor: NSColor = finished ? finishedColor : upcomingColor
-        textView.activeRange = activeIndex.flatMap { index in
-            guard !finished, index >= 0, index < doc.segments.count else { return nil }
-            return doc.segments[index].displayRange
+        textView.activeRange = activeIndex.flatMap { idx in
+            finished ? nil : windowModel.combinedRange(chapterIndex: activeChapter, segmentIndex: idx)
         }
 
-        let isDark = isDarkAppearance
-        let storage = textView.textStorage
-        let sameRenderedBase = storage != nil
-            && renderedDocHash == doc.contentHash
-            && abs(renderedFontSize - currentFontSize) < 0.01
-            && renderedDarkAppearance == isDark
-            && storage?.length == (doc.displayText as NSString).length
-
-        if sameRenderedBase, let storage {
-            // Fast O(1) incremental foreground color update that preserves active text selection
-            // and never rebuilds fonts/paragraphs on every sentence tick.
-            storage.beginEditing()
-            if finished {
-                if !lastRenderedFinished {
-                    storage.addAttribute(.foregroundColor, value: finishedColor, range: NSRange(location: 0, length: storage.length))
+        storage.beginEditing()
+        if finished {
+            if !lastRenderedFinished || lastRenderedActiveChapter != activeChapter {
+                for ch in windowModel.chapters {
+                    let chRange = NSRange(location: ch.baseUTF16Offset, length: ch.textUTF16Length)
+                    let color: NSColor = ch.chapterIndex == activeChapter ? finishedColor : (ch.chapterIndex < activeChapter ? readColor : upcomingColor)
+                    storage.addAttribute(.foregroundColor, value: color, range: chRange)
                 }
-            } else if let active = activeIndex {
-                if !lastRenderedFinished, let prev = lastRenderedActiveIndex {
-                    if prev != active {
-                        if active > prev {
-                            for i in prev..<active where i >= 0 && i < doc.segments.count {
-                                storage.addAttribute(.foregroundColor, value: readColor, range: doc.segments[i].displayRange)
-                            }
-                        } else {
-                            for i in (active + 1)...prev where i >= 0 && i < doc.segments.count {
-                                storage.addAttribute(.foregroundColor, value: upcomingColor, range: doc.segments[i].displayRange)
-                            }
+            }
+        } else if let active = activeIndex {
+            if !lastRenderedFinished,
+               let prevCh = lastRenderedActiveChapter,
+               prevCh == activeChapter,
+               let prevIdx = lastRenderedActiveIndex,
+               let ch = windowModel.chapter(for: activeChapter) {
+                // Fast O(1) incremental foreground color update within the active chapter.
+                if prevIdx != active {
+                    if active > prevIdx {
+                        for i in prevIdx..<active where i >= 0 && i < ch.document.segments.count {
+                            let r = ch.document.segments[i].displayRange
+                            storage.addAttribute(.foregroundColor, value: readColor, range: NSRange(location: ch.baseUTF16Offset + r.location, length: r.length))
                         }
-                        if active >= 0 && active < doc.segments.count {
-                            storage.addAttribute(.foregroundColor, value: activeColor, range: doc.segments[active].displayRange)
+                    } else {
+                        for i in (active + 1)...prevIdx where i >= 0 && i < ch.document.segments.count {
+                            let r = ch.document.segments[i].displayRange
+                            storage.addAttribute(.foregroundColor, value: upcomingColor, range: NSRange(location: ch.baseUTF16Offset + r.location, length: r.length))
                         }
                     }
-                } else {
-                    storage.addAttribute(.foregroundColor, value: upcomingColor, range: NSRange(location: 0, length: storage.length))
-                    for seg in doc.segments {
-                        if seg.index < active {
-                            storage.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
-                        } else if seg.index == active {
-                            storage.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
-                        } else {
-                            break
-                        }
+                    if active >= 0 && active < ch.document.segments.count {
+                        let r = ch.document.segments[active].displayRange
+                        storage.addAttribute(.foregroundColor, value: activeColor, range: NSRange(location: ch.baseUTF16Offset + r.location, length: r.length))
                     }
                 }
             } else {
-                storage.addAttribute(.foregroundColor, value: upcomingColor, range: NSRange(location: 0, length: storage.length))
-            }
-            storage.endEditing()
-            lastRenderedActiveIndex = activeIndex
-            lastRenderedFinished = finished
-            textView.needsDisplay = true
-            return
-        }
-
-        let attributed = buildBaseAttributedString(for: doc, baseColor: baseColor)
-        if let active = activeIndex, !finished {
-            for seg in doc.segments {
-                if seg.index < active {
-                    attributed.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
-                } else if seg.index == active {
-                    attributed.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
-                } else {
-                    break
+                // Active chapter changed or resumed from finished: color each mounted chapter cleanly.
+                for ch in windowModel.chapters {
+                    let chRange = NSRange(location: ch.baseUTF16Offset, length: ch.textUTF16Length)
+                    if ch.chapterIndex < activeChapter {
+                        storage.addAttribute(.foregroundColor, value: readColor, range: chRange)
+                    } else if ch.chapterIndex > activeChapter {
+                        storage.addAttribute(.foregroundColor, value: upcomingColor, range: chRange)
+                    } else {
+                        storage.addAttribute(.foregroundColor, value: upcomingColor, range: chRange)
+                        for seg in ch.document.segments {
+                            let r = NSRange(location: ch.baseUTF16Offset + seg.displayRange.location, length: seg.displayRange.length)
+                            if seg.index < active {
+                                storage.addAttribute(.foregroundColor, value: readColor, range: r)
+                            } else if seg.index == active {
+                                storage.addAttribute(.foregroundColor, value: activeColor, range: r)
+                            } else {
+                                break
+                            }
+                        }
+                    }
                 }
             }
         }
+        storage.endEditing()
 
-        let preserveSelection = renderedDocHash == doc.contentHash ? textView.selectedRanges : []
-        textView.textStorage?.setAttributedString(attributed)
-        if !preserveSelection.isEmpty {
-            textView.selectedRanges = preserveSelection
-        } else {
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
-        }
-
-        renderedDocHash = doc.contentHash
-        renderedFontSize = currentFontSize
-        renderedDarkAppearance = isDark
+        lastRenderedActiveChapter = activeChapter
         lastRenderedActiveIndex = activeIndex
         lastRenderedFinished = finished
         textView.needsDisplay = true
     }
 
-    private func scrollToSegmentIfAppropriate(_ index: Int) {
-        guard let doc = currentDoc, index >= 0, index < doc.segments.count else { return }
+    private func scrollImmediatelyTo(chapterIndex: Int, segmentIndex: Int) {
+        guard let segRange = windowModel.combinedRange(chapterIndex: chapterIndex, segmentIndex: segmentIndex),
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return
+        }
+        isMutatingScrollWindow = true
+        defer { isMutatingScrollWindow = false }
+
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: NSMaxRange(segRange)))
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: segRange, actualCharacterRange: nil)
+        var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        rect.origin.y += textView.textContainerInset.height
+
+        let visibleHeight = scrollView.contentView.bounds.height
+        let contentHeight = max(textView.bounds.height, visibleHeight)
+        let maxY = max(0, contentHeight - visibleHeight)
+        let topPad: CGFloat = segmentIndex == 0 ? 18 : visibleHeight * 0.30
+        let targetY = max(0, min(maxY, rect.origin.y - topPad))
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    private func scrollToSegmentIfAppropriate(chapterIndex: Int, segmentIndex: Int) {
+        guard let segRange = windowModel.combinedRange(chapterIndex: chapterIndex, segmentIndex: segmentIndex) else { return }
         guard textView.selectedRange().length == 0 else { return }
         guard Date().timeIntervalSince(lastManualScrollTime) > 3.0 else { return }
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
 
-        let segRange = doc.segments[index].displayRange
         layoutManager.ensureLayout(forCharacterRange: segRange)
         let glyphRange = layoutManager.glyphRange(forCharacterRange: segRange, actualCharacterRange: nil)
         var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
@@ -2078,7 +2489,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         engine.updateFontSize(Double(currentFontSize))
         renderTextAttributes(activeIndex: engine.state.activeIndex, finished: engine.state == .finished)
         if let active = engine.state.activeIndex {
-            scrollToSegmentIfAppropriate(active)
+            scrollToSegmentIfAppropriate(chapterIndex: session.currentChapterIndex, segmentIndex: active)
         }
     }
 
@@ -2142,13 +2553,6 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 guard viewMode == .reader else { return false }
                 textView.selectAll(nil)
                 return true
-            case "d":
-                guard viewMode == .reader, session.hasActiveDocument else { return true }
-                onToggleBookmark()
-                return true
-            case "l":
-                onToggleLibraryView()
-                return true
             case "w", "q":
                 onClose()
                 return true
@@ -2167,19 +2571,6 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 return true
             default:
                 return false
-            }
-        }
-
-        if mods.contains(.option), viewMode == .reader, session.chaptersCount > 1 {
-            switch event.keyCode {
-            case 123: // Option + Left -> Previous Chapter
-                onPreviousChapter()
-                return true
-            case 124: // Option + Right -> Next Chapter
-                onNextChapter()
-                return true
-            default:
-                break
             }
         }
 

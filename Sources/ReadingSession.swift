@@ -29,6 +29,10 @@ final class ReadingSession {
 
     // MARK: - Computed Properties
 
+    /// Unique identity for the currently loaded book/document so the UI knows when a completely
+    /// new book was opened vs. moving between chapters of the same book.
+    private(set) var documentGeneration: UInt64 = 0
+
     var hasActiveDocument: Bool {
         loaded != nil && currentDocument != nil
     }
@@ -133,6 +137,7 @@ final class ReadingSession {
         preParseTask?.cancel()
         preParseTask = nil
         chapterCache.removeAll()
+        documentGeneration &+= 1
 
         let existing = library.findItem(fileURL: newLoaded.fileURL, contentHash: newLoaded.contentHash)
         loaded = newLoaded
@@ -368,6 +373,85 @@ final class ReadingSession {
         }
     }
 
+    /// Synchronously resolves and caches the nearest non-empty readable chapter starting from
+    /// `startIdx` in `direction` (+1 forward, -1 backward), without changing playback state.
+    /// Used by the continuous-scroll canvas to preload neighboring chapters seamlessly.
+    func adjacentReadableChapter(
+        from index: Int,
+        direction: Int
+    ) -> (chapterIndex: Int, title: String, document: SegmentedDocument)? {
+        guard let loaded, chaptersCount > 1 else { return nil }
+        let total = chaptersCount
+        let step = direction >= 0 ? 1 : -1
+        var idx = index + step
+        while idx >= 0 && idx < total {
+            if let doc = loadCachedOrParseChapter(loaded: loaded, at: idx), !doc.segments.isEmpty {
+                return (idx, chapterTitle(for: idx, loaded: loaded, document: doc), doc)
+            }
+            idx += step
+        }
+        return nil
+    }
+
+    /// Jumps playback directly to a specific `(chapterIndex, segmentIndex)` inside the currently
+    /// loaded multi-chapter book (e.g. when user clicks a sentence in an adjacent scrolled chapter).
+    func jumpToChapter(_ chapterIndex: Int, segmentIndex: Int, autoPlay: Bool = true) {
+        guard let loaded else { return }
+        if chapterIndex == currentChapterIndex {
+            engine.jumpTo(index: segmentIndex, autoPlay: autoPlay)
+            return
+        }
+        guard chaptersCount > 1, chapterIndex >= 0, chapterIndex < chaptersCount else { return }
+        flushProgressNow()
+        _ = loadMultiChapter(
+            loaded: loaded,
+            startingAt: chapterIndex,
+            direction: chapterIndex >= currentChapterIndex ? 1 : -1,
+            requestedSegment: segmentIndex,
+            fallbackSnippet: nil,
+            landing: .index(segmentIndex),
+            autoPlay: autoPlay
+        )
+    }
+
+    private func loadCachedOrParseChapter(loaded: LoadedDocument, at index: Int) -> SegmentedDocument? {
+        if let cached = chapterCache[index] {
+            return cached
+        }
+        guard let parsed = try? Self.parseMultiChapter(loaded: loaded, at: index) else {
+            return nil
+        }
+        chapterCache[index] = parsed
+        return parsed
+    }
+
+    private func chapterTitle(for index: Int, loaded: LoadedDocument, document: SegmentedDocument) -> String {
+        switch loaded {
+        case .epub(let book, _, _):
+            if index >= 0, index < book.spine.count, let t = book.spine[index].title, !t.isEmpty {
+                return t
+            }
+            if let heading = document.blocks.first(where: {
+                if case .heading = $0.kind { return true }
+                return false
+            }) {
+                let text = (document.displayText as NSString).substring(with: heading.displayRange)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty && text.count <= 48 {
+                    return text
+                }
+            }
+            return L10n(language: engine.config.resolvedLanguage).chapterNumber(index + 1)
+        case .pagedText(let book, _, _):
+            if index >= 0, index < book.slices.count, let t = book.slices[index].title, !t.isEmpty {
+                return t
+            }
+            return L10n(language: engine.config.resolvedLanguage).chapterNumber(index + 1)
+        case .single(_, let title, _, _, _, _, _):
+            return title
+        }
+    }
+
     // MARK: - Bookmarking (Explicit Only)
 
     func toggleBookmark() {
@@ -519,7 +603,7 @@ final class ReadingSession {
     }
 
     private func evictDistantChapters(around center: Int) {
-        for key in chapterCache.keys where abs(key - center) > 2 {
+        for key in chapterCache.keys where abs(key - center) > 4 {
             chapterCache.removeValue(forKey: key)
         }
     }

@@ -29,9 +29,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.2</string>
+    <string>0.3.3</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>15</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -124,6 +124,7 @@ PLIST
     "$ROOT_DIR/Sources/TTSProviders.swift" \
     "$ROOT_DIR/Sources/TTSEngine.swift" \
     "$ROOT_DIR/Sources/ReadingSession.swift" \
+    "$ROOT_DIR/Sources/ChapterWindowModel.swift" \
     "$ROOT_DIR/Sources/TOCPopover.swift" \
     "$ROOT_DIR/Sources/LibraryView.swift" \
     "$ROOT_DIR/Sources/ReaderWindow.swift" \

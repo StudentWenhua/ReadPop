@@ -659,53 +659,53 @@ struct L10n: Sendable {
 
     var libraryTooltip: String {
         switch language {
-        case .en: return "Library (⌘L)"
-        case .zhHans: return "资料库 (⌘L)"
-        case .zhHant: return "資料庫 (⌘L)"
-        case .ja: return "ライブラリ (⌘L)"
-        case .ko: return "보관함 (⌘L)"
-        case .es: return "Biblioteca (⌘L)"
-        case .fr: return "Bibliothèque (⌘L)"
-        case .de: return "Mediathek (⌘L)"
+        case .en: return "Library"
+        case .zhHans: return "资料库"
+        case .zhHant: return "資料庫"
+        case .ja: return "ライブラリ"
+        case .ko: return "보관함"
+        case .es: return "Biblioteca"
+        case .fr: return "Bibliothèque"
+        case .de: return "Mediathek"
         }
     }
 
     var backToReaderTooltip: String {
         switch language {
-        case .en: return "Back to Reader (⌘L)"
-        case .zhHans: return "返回朗读页 (⌘L)"
-        case .zhHant: return "返回朗讀頁 (⌘L)"
-        case .ja: return "リーダーに戻る (⌘L)"
-        case .ko: return "읽기 화면으로 (⌘L)"
-        case .es: return "Volver al lector (⌘L)"
-        case .fr: return "Retour au lecteur (⌘L)"
-        case .de: return "Zurück zum Reader (⌘L)"
+        case .en: return "Back to Reader"
+        case .zhHans: return "返回朗读页"
+        case .zhHant: return "返回朗讀頁"
+        case .ja: return "リーダーに戻る"
+        case .ko: return "읽기 화면으로"
+        case .es: return "Volver al lector"
+        case .fr: return "Retour au lecteur"
+        case .de: return "Zurück zum Reader"
         }
     }
 
     var saveToLibraryTooltip: String {
         switch language {
-        case .en: return "Add to Library (⌘D)"
-        case .zhHans: return "加入资料库 (⌘D)"
-        case .zhHant: return "加入資料庫 (⌘D)"
-        case .ja: return "ライブラリに追加 (⌘D)"
-        case .ko: return "보관함에 추가 (⌘D)"
-        case .es: return "Añadir a la biblioteca (⌘D)"
-        case .fr: return "Ajouter à la bibliothèque (⌘D)"
-        case .de: return "Zur Mediathek hinzufügen (⌘D)"
+        case .en: return "Add to Library"
+        case .zhHans: return "加入资料库"
+        case .zhHant: return "加入資料庫"
+        case .ja: return "ライブラリに追加"
+        case .ko: return "보관함에 추가"
+        case .es: return "Añadir a la biblioteca"
+        case .fr: return "Ajouter à la bibliothèque"
+        case .de: return "Zur Mediathek hinzufügen"
         }
     }
 
     var savedInLibraryTooltip: String {
         switch language {
-        case .en: return "In Library — click to remove (⌘D)"
-        case .zhHans: return "已在资料库中（点击移出，⌘D）"
-        case .zhHant: return "已在資料庫中（點擊移出，⌘D）"
-        case .ja: return "ライブラリに保存済み（クリックで削除、⌘D）"
-        case .ko: return "보관함에 저장됨 (클릭하여 제거, ⌘D)"
-        case .es: return "En la biblioteca (clic para quitar, ⌘D)"
-        case .fr: return "Dans la bibliothèque (cliquer pour retirer, ⌘D)"
-        case .de: return "In der Mediathek (zum Entfernen klicken, ⌘D)"
+        case .en: return "In Library — click to remove"
+        case .zhHans: return "已在资料库中（点击移出）"
+        case .zhHant: return "已在資料庫中（點擊移出）"
+        case .ja: return "ライブラリに保存済み（クリックで削除）"
+        case .ko: return "보관함에 저장됨 (클릭하여 제거)"
+        case .es: return "En la biblioteca (clic para quitar)"
+        case .fr: return "Dans la bibliothèque (cliquer pour retirer)"
+        case .de: return "In der Mediathek (zum Entfernen klicken)"
         }
     }
 
@@ -737,14 +737,14 @@ struct L10n: Sendable {
 
     var libraryEmptySubtitle: String {
         switch language {
-        case .en: return "Save anything while reading with ⌘D, or drop an EPUB, Markdown, or text file here."
-        case .zhHans: return "朗读时按 ⌘D 加入资料库，或直接拖入 EPUB / Markdown / 文本文件。"
-        case .zhHant: return "朗讀時按 ⌘D 加入資料庫，或直接拖入 EPUB / Markdown / 純文字檔。"
-        case .ja: return "再生中に ⌘D で保存するか、EPUB・Markdown・テキストファイルをドラッグできます。"
-        case .ko: return "읽는 중 ⌘D로 저장하거나 EPUB, Markdown, 텍스트 파일을 끌어다 놓으세요."
-        case .es: return "Guarda mientras lees con ⌘D, o arrastra aquí un archivo EPUB, Markdown o de texto."
-        case .fr: return "Enregistrez en cours de lecture avec ⌘D, ou déposez ici un fichier EPUB, Markdown ou texte."
-        case .de: return "Speichere beim Lesen mit ⌘D oder ziehe eine EPUB-, Markdown- oder Textdatei hierher."
+        case .en: return "Click the bookmark icon while reading to save, or drop an EPUB, Markdown, or text file here."
+        case .zhHans: return "朗读时点击右上角书签即可加入资料库，或直接拖入 EPUB / Markdown / 文本文件。"
+        case .zhHant: return "朗讀時點擊右上角書籤即可加入資料庫，或直接拖入 EPUB / Markdown / 純文字檔。"
+        case .ja: return "再生中に右上のブックマークで保存するか、EPUB・Markdown・テキストファイルをドラッグできます。"
+        case .ko: return "읽는 중 우측 상단 북마크로 저장하거나 EPUB, Markdown, 텍스트 파일을 끌어다 놓으세요."
+        case .es: return "Pulsa el marcador mientras lees para guardar, o arrastra aquí un archivo EPUB, Markdown o de texto."
+        case .fr: return "Cliquez sur le signet en cours de lecture pour enregistrer, ou déposez un fichier EPUB, Markdown ou texte."
+        case .de: return "Klicke beim Lesen auf das Lesezeichen oder ziehe eine EPUB-, Markdown- oder Textdatei hierher."
         }
     }
 
