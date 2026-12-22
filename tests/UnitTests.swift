@@ -2306,8 +2306,7 @@ enum ReadPopUnitTests {
                     s.libraryEmptyTitle, s.libraryEmptySubtitle,
                     s.menuContinueReading, s.menuRemoveFromLibrary,
                     s.tocTooltip, s.tocSearchPlaceholder, s.chapterNumber(3), s.prevChapterTooltip, s.nextChapterTooltip,
-                    s.chapterProgress(chapter: 1, totalChapters: 10, percent: 15),
-                    s.segmentProgress(current: 2, total: 10, percent: 20),
+                    s.libraryItemCount(1), s.libraryItemCount(3),
                     s.justNow,
                     s.relativeTime(from: Date().addingTimeInterval(-300)),
                     s.relativeTime(from: Date().addingTimeInterval(-7200)),
@@ -2317,6 +2316,12 @@ enum ReadPopUnitTests {
                     try expect(!v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty Library L10n string for \(lang.rawValue)")
                 }
             }
+            try expectEqual(L10n.formatProgressPercent(0), "0%")
+            try expectEqual(L10n.formatProgressPercent(0.0002), "0.1%")
+            try expectEqual(L10n.formatProgressPercent(0.0023), "0.2%")
+            try expectEqual(L10n.formatProgressPercent(0.014), "1%")
+            try expectEqual(L10n.formatProgressPercent(0.456), "46%")
+            try expectEqual(L10n.formatProgressPercent(1.0), "100%")
         }
     }
 }

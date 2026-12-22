@@ -207,27 +207,14 @@ final class LibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         let cell = (tableView.makeView(withIdentifier: id, owner: self) as? LibraryRowCellView)
             ?? LibraryRowCellView(identifier: id)
 
-        let percent = Int(round(item.progress * 100))
-        let progressText: String
-        if item.totalChapters > 1 {
-            progressText = l10n.chapterProgress(
-                chapter: item.chapterIndex + 1,
-                totalChapters: item.totalChapters,
-                percent: percent
-            )
-        } else {
-            progressText = l10n.segmentProgress(
-                current: min(item.segmentIndex + 1, max(1, item.totalSegments)),
-                total: max(1, item.totalSegments),
-                percent: percent
-            )
-        }
+        let percentText = L10n.formatProgressPercent(item.progress)
         let timeText = l10n.relativeTime(from: item.lastReadAt)
-        let subtitle = "\(progressText) · \(timeText)"
+        let chapterTitle = item.chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         cell.configure(
             item: item,
-            subtitle: subtitle,
+            chapterTitle: (chapterTitle?.isEmpty == false) ? chapterTitle : nil,
+            metaSuffix: "\(percentText) · \(timeText)",
             isActive: isActive,
             isHovered: self.tableView.hoveredRow == row,
             removeTooltip: l10n.menuRemoveFromLibrary
@@ -348,7 +335,9 @@ private final class LibraryRowCellView: NSTableCellView {
     private let cardView = NSView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let subtitleStack = NSStackView()
+    private let chapterLabel = NSTextField(labelWithString: "")
+    private let progressTimeLabel = NSTextField(labelWithString: "")
     private let removeButton = HoverIconButton(symbolName: "xmark", pointSize: 10.5, weight: .semibold, tooltip: "")
 
     private var onRemove: (() -> Void)?
@@ -384,10 +373,28 @@ private final class LibraryRowCellView: NSTableCellView {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
 
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.maximumNumberOfLines = 1
+        subtitleStack.translatesAutoresizingMaskIntoConstraints = false
+        subtitleStack.orientation = .horizontal
+        subtitleStack.alignment = .firstBaseline
+        subtitleStack.spacing = 0
+        subtitleStack.detachesHiddenViews = true
+
+        chapterLabel.translatesAutoresizingMaskIntoConstraints = false
+        chapterLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        chapterLabel.lineBreakMode = .byTruncatingTail
+        chapterLabel.maximumNumberOfLines = 1
+        chapterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        chapterLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        progressTimeLabel.translatesAutoresizingMaskIntoConstraints = false
+        progressTimeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        progressTimeLabel.lineBreakMode = .byTruncatingTail
+        progressTimeLabel.maximumNumberOfLines = 1
+        progressTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        progressTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        subtitleStack.addArrangedSubview(chapterLabel)
+        subtitleStack.addArrangedSubview(progressTimeLabel)
 
         removeButton.translatesAutoresizingMaskIntoConstraints = false
         removeButton.isHidden = true
@@ -396,7 +403,7 @@ private final class LibraryRowCellView: NSTableCellView {
 
         cardView.addSubview(iconView)
         cardView.addSubview(titleLabel)
-        cardView.addSubview(subtitleLabel)
+        cardView.addSubview(subtitleStack)
         cardView.addSubview(removeButton)
         addSubview(cardView)
 
@@ -415,9 +422,9 @@ private final class LibraryRowCellView: NSTableCellView {
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: removeButton.leadingAnchor, constant: -6),
             titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 9),
 
-            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: removeButton.leadingAnchor, constant: -6),
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            subtitleStack.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleStack.trailingAnchor.constraint(lessThanOrEqualTo: removeButton.leadingAnchor, constant: -6),
+            subtitleStack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
 
             removeButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -8),
             removeButton.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
@@ -428,7 +435,8 @@ private final class LibraryRowCellView: NSTableCellView {
 
     func configure(
         item: LibraryItem,
-        subtitle: String,
+        chapterTitle: String?,
+        metaSuffix: String,
         isActive: Bool,
         isHovered: Bool,
         removeTooltip: String,
@@ -456,8 +464,17 @@ private final class LibraryRowCellView: NSTableCellView {
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: isActive ? .semibold : .medium)
         titleLabel.textColor = .labelColor
 
-        subtitleLabel.stringValue = subtitle
-        subtitleLabel.textColor = .secondaryLabelColor
+        if let chapterTitle {
+            chapterLabel.isHidden = false
+            chapterLabel.stringValue = chapterTitle
+            chapterLabel.textColor = .secondaryLabelColor
+            progressTimeLabel.stringValue = " · \(metaSuffix)"
+        } else {
+            chapterLabel.isHidden = true
+            chapterLabel.stringValue = ""
+            progressTimeLabel.stringValue = metaSuffix
+        }
+        progressTimeLabel.textColor = .secondaryLabelColor
 
         updateHighlight()
     }

@@ -839,29 +839,28 @@ struct L10n: Sendable {
         }
     }
 
-    func chapterProgress(chapter: Int, totalChapters: Int, percent: Int) -> String {
-        switch language {
-        case .en: return "Ch. \(chapter)/\(totalChapters) · \(percent)%"
-        case .zhHans: return "第 \(chapter)/\(totalChapters) 章 · \(percent)%"
-        case .zhHant: return "第 \(chapter)/\(totalChapters) 章 · \(percent)%"
-        case .ja: return "第\(chapter)/\(totalChapters)章 · \(percent)%"
-        case .ko: return "\(chapter)/\(totalChapters)장 · \(percent)%"
-        case .es: return "Cap. \(chapter)/\(totalChapters) · \(percent)%"
-        case .fr: return "Ch. \(chapter)/\(totalChapters) · \(percent)%"
-        case .de: return "Kap. \(chapter)/\(totalChapters) · \(percent)%"
+    static func formatProgressPercent(_ progress: Double) -> String {
+        guard progress.isFinite else { return "0%" }
+        let clamped = max(0.0, min(1.0, progress))
+        if clamped <= 0 { return "0%" }
+        if clamped >= 1.0 { return "100%" }
+        let pct = clamped * 100.0
+        if pct < 1.0 {
+            return String(format: "%.1f%%", max(0.1, pct))
         }
+        return "\(Int(round(pct)))%"
     }
 
-    func segmentProgress(current: Int, total: Int, percent: Int) -> String {
+    func libraryItemCount(_ count: Int) -> String {
         switch language {
-        case .en: return "\(current) / \(total) · \(percent)%"
-        case .zhHans: return "\(current) / \(total) 句 · \(percent)%"
-        case .zhHant: return "\(current) / \(total) 句 · \(percent)%"
-        case .ja: return "\(current) / \(total) 文 · \(percent)%"
-        case .ko: return "\(current) / \(total)문장 · \(percent)%"
-        case .es: return "\(current) / \(total) · \(percent)%"
-        case .fr: return "\(current) / \(total) · \(percent)%"
-        case .de: return "\(current) / \(total) · \(percent)%"
+        case .en: return count == 1 ? "1 item" : "\(count) items"
+        case .zhHans: return "\(count) 项"
+        case .zhHant: return "\(count) 項"
+        case .ja: return "\(count) 件"
+        case .ko: return "\(count)개"
+        case .es: return count == 1 ? "1 elemento" : "\(count) elementos"
+        case .fr: return count == 1 ? "1 élément" : "\(count) éléments"
+        case .de: return count == 1 ? "1 Eintrag" : "\(count) Einträge"
         }
     }
 

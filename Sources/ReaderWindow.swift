@@ -1195,6 +1195,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             self.libraryView.setActiveItemID(self.session.activeLibraryItemID)
             self.libraryView.reloadData()
             self.updateBookmarkButton()
+            self.updateMetaLabel()
         }
 
         textView.onClickSegment = { [weak self] chapterIndex, segmentIndex in
@@ -1663,12 +1664,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         prevChapterButton.isEnabled = session.canGoPreviousChapter
         nextChapterButton.isEnabled = session.canGoNextChapter
         if multiChapter {
-            let pct = Double(session.currentChapterIndex + 1) / Double(session.chaptersCount) * 100.0
-            if pct > 0 && pct < 1.0 {
-                chapterCountLabel.stringValue = String(format: "%.1f%%", max(0.1, pct))
-            } else {
-                chapterCountLabel.stringValue = "\(Int(round(pct)))%"
-            }
+            let ratio = Double(session.currentChapterIndex + 1) / Double(session.chaptersCount)
+            chapterCountLabel.stringValue = L10n.formatProgressPercent(ratio)
             chapterCountLabel.toolTip = "\(session.currentChapterIndex + 1) / \(session.chaptersCount)"
         }
         let chTitle = session.currentChapterTitle.isEmpty ? l10n.tocTooltip : session.currentChapterTitle
@@ -1796,6 +1793,12 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     private func updateMetaLabel() {
         let strings = l10n
+        if viewMode == .library {
+            let count = session.library.items.count
+            metaLabel.stringValue = count > 0 ? strings.libraryItemCount(count) : ""
+            metaLabel.toolTip = nil
+            return
+        }
         guard let doc = currentDoc else {
             metaLabel.stringValue = ""
             metaLabel.toolTip = nil
