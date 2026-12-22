@@ -207,6 +207,15 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         audioCache.count
     }
 
+    var currentSegmentIndex: Int {
+        state.activeIndex ?? currentIndex
+    }
+
+    var shouldRestartCurrentSentenceOnPrevious: Bool {
+        guard let player = currentPlayer else { return false }
+        return player.currentTime > 1.8 && currentIndex > 0
+    }
+
     func togglePlayPause() {
         guard let doc = document, !doc.segments.isEmpty else { return }
         pendingJumpTask?.cancel()

@@ -38,6 +38,8 @@ struct EPUBBook: Sendable {
     let language: String?
     let spine: [EPUBChapterRef]
     let toc: [TOCEntry]
+    /// Optional standard EPUB start-of-body chapter (from OPF `<guide type="text">` or EPUB 3 `landmarks` `bodymatter`).
+    let startChapterIndex: Int?
     let container: any EPUBContainer
     let opfPath: String
 }
@@ -97,13 +99,19 @@ enum EPUBParser {
             throw EPUBError.emptySpine
         }
 
-        // Parse TOC: EPUB 3 Nav first, then EPUB 2 NCX.
+        // Parse TOC & EPUB 3 landmarks (bodymatter): EPUB 3 Nav first, then EPUB 2 NCX.
         var toc: [TOCEntry] = []
+        var startChapterIndex: Int?
         if let navItem = opf.manifest.values.first(where: { $0.properties.contains("nav") }) {
             let navPath = ZipPathNormalizer.resolve(href: navItem.href, relativeTo: opfPath)
             if let navData = try? container.readEntry(at: navPath) {
                 toc = parseEPUB3Nav(data: navData, navPath: navPath, hrefToSpineIndex: hrefToSpineIndex)
+                startChapterIndex = parseEPUB3Bodymatter(data: navData, navPath: navPath, hrefToSpineIndex: hrefToSpineIndex)
             }
+        }
+        if startChapterIndex == nil, let guideHref = opf.guideTextHref,
+           let target = resolveHrefTarget(href: guideHref, basePath: opfPath, map: hrefToSpineIndex) {
+            startChapterIndex = target.chapterIndex
         }
         if toc.isEmpty {
             let ncxItem = opf.spineTocID.flatMap { opf.manifest[$0] }
@@ -129,7 +137,7 @@ enum EPUBParser {
         if toc.isEmpty {
             toc = spine.map { ref in
                 TOCEntry(
-                    title: ref.title ?? "Chapter \(ref.index + 1)",
+                    title: ref.title ?? "\(ref.index + 1)",
                     chapterIndex: ref.index,
                     anchor: nil,
                     level: 0
@@ -143,6 +151,7 @@ enum EPUBParser {
             language: language,
             spine: spine,
             toc: toc,
+            startChapterIndex: startChapterIndex,
             container: container,
             opfPath: opfPath
         )
@@ -222,6 +231,70 @@ enum EPUBParser {
             into: &entries
         )
         return entries
+    }
+
+    private static func parseEPUB3Bodymatter(
+        data: Data,
+        navPath: String,
+        hrefToSpineIndex: [String: Int]
+    ) -> Int? {
+        let utf8String = TextEncodingHelper.decodeToUTF8(data)
+        let utf8Data = Data(utf8String.utf8)
+        guard !utf8Data.isEmpty else { return nil }
+        let options = Int32(
+            HTML_PARSE_RECOVER.rawValue
+            | HTML_PARSE_NOERROR.rawValue
+            | HTML_PARSE_NOWARNING.rawValue
+            | HTML_PARSE_NONET.rawValue
+        )
+        let doc: htmlDocPtr? = utf8Data.withUnsafeBytes { buf in
+            guard let base = buf.bindMemory(to: CChar.self).baseAddress else { return nil }
+            return htmlReadMemory(base, Int32(utf8Data.count), nil, "UTF-8", options)
+        }
+        guard let doc, let root = xmlDocGetRootElement(doc) else { return nil }
+        defer { xmlFreeDoc(doc) }
+
+        guard let landmarks = findNavWithType("landmarks", in: root),
+              let bodyHref = findAnchorHref(withEpubType: "bodymatter", in: landmarks.pointee.children),
+              let resolved = resolveHrefTarget(href: bodyHref, basePath: navPath, map: hrefToSpineIndex) else {
+            return nil
+        }
+        return resolved.chapterIndex
+    }
+
+    private static func findNavWithType(_ expected: String, in node: xmlNodePtr?) -> xmlNodePtr? {
+        var cur = node
+        while let n = cur {
+            if n.pointee.type == XML_ELEMENT_NODE, let namePtr = n.pointee.name,
+               String(cString: namePtr).lowercased() == "nav",
+               let epubType = xmlAttribute(n, matchingLocalName: "type")?.lowercased(),
+               epubType.split(whereSeparator: { $0.isWhitespace }).contains(Substring(expected)) {
+                return n
+            }
+            if let found = findNavWithType(expected, in: n.pointee.children) {
+                return found
+            }
+            cur = n.pointee.next
+        }
+        return nil
+    }
+
+    private static func findAnchorHref(withEpubType expected: String, in node: xmlNodePtr?) -> String? {
+        var cur = node
+        while let n = cur {
+            if n.pointee.type == XML_ELEMENT_NODE, let namePtr = n.pointee.name,
+               String(cString: namePtr).lowercased() == "a",
+               let epubType = xmlAttribute(n, matchingLocalName: "type")?.lowercased(),
+               epubType.split(whereSeparator: { $0.isWhitespace }).contains(Substring(expected)),
+               let href = xmlAttribute(n, matchingLocalName: "href") {
+                return href
+            }
+            if let found = findAnchorHref(withEpubType: expected, in: n.pointee.children) {
+                return found
+            }
+            cur = n.pointee.next
+        }
+        return nil
     }
 
     private static func findTocNavElement(in node: xmlNodePtr?) -> xmlNodePtr? {
@@ -770,6 +843,7 @@ private final class OPFXMLDelegate: NSObject, XMLParserDelegate {
         var manifest: [String: ManifestItem] = [:]
         var spineItemRefs: [SpineItemRef] = []
         var spineTocID: String?
+        var guideTextHref: String?
     }
 
     private var result = ParsedOPF()
@@ -810,6 +884,12 @@ private final class OPFXMLDelegate: NSObject, XMLParserDelegate {
             if let idref = attributeDict["idref"], !idref.isEmpty {
                 let isLinear = attributeDict["linear"]?.lowercased() != "no"
                 result.spineItemRefs.append(SpineItemRef(idref: idref, isLinear: isLinear))
+            }
+        case "reference":
+            if result.guideTextHref == nil,
+               attributeDict["type"]?.lowercased() == "text",
+               let href = attributeDict["href"], !href.isEmpty {
+                result.guideTextHref = href
             }
         default:
             break

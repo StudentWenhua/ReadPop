@@ -7,6 +7,7 @@ final class TOCPopoverController: NSViewController, NSTableViewDataSource, NSTab
     private var filteredEntries: [TOCEntry]
     private let activeChapterIndex: Int
     private let activeAnchor: String?
+    private let resolvedActiveEntry: TOCEntry?
     private let hasHierarchy: Bool
     private let searchPlaceholder: String
     private let onSelect: (TOCEntry) -> Void
@@ -32,6 +33,18 @@ final class TOCPopoverController: NSViewController, NSTableViewDataSource, NSTab
         self.filteredEntries = entries
         self.activeChapterIndex = activeChapterIndex
         self.activeAnchor = activeAnchor
+        // Exact match first; if current spine page isn't in TOC (e.g. unindexed front-matter),
+        // highlight the nearest preceding TOC entry so the user always knows where they are.
+        if let anchor = activeAnchor,
+           let exactAnchor = entries.first(where: { $0.chapterIndex == activeChapterIndex && $0.anchor == anchor }) {
+            self.resolvedActiveEntry = exactAnchor
+        } else if let exactChapter = entries.first(where: { $0.chapterIndex == activeChapterIndex && $0.anchor == nil }) {
+            self.resolvedActiveEntry = exactChapter
+        } else if let sameChapter = entries.first(where: { $0.chapterIndex == activeChapterIndex }) {
+            self.resolvedActiveEntry = sameChapter
+        } else {
+            self.resolvedActiveEntry = entries.last(where: { $0.chapterIndex <= activeChapterIndex })
+        }
         self.hasHierarchy = entries.contains(where: { $0.level > 0 })
         self.searchPlaceholder = searchPlaceholder
         self.onSelect = onSelect
@@ -116,6 +129,8 @@ final class TOCPopoverController: NSViewController, NSTableViewDataSource, NSTab
             searchField.focusRingType = .none
             searchField.placeholderString = searchPlaceholder
             searchField.delegate = self
+            searchField.target = self
+            searchField.action = #selector(onSearchSubmitted)
 
             searchDivider.translatesAutoresizingMaskIntoConstraints = false
             searchDivider.wantsLayer = true
@@ -167,10 +182,15 @@ final class TOCPopoverController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     private func isEntryActive(_ entry: TOCEntry) -> Bool {
-        if let anchor = activeAnchor, let entryAnchor = entry.anchor {
-            return entry.chapterIndex == activeChapterIndex && entryAnchor == anchor
-        }
-        return entry.chapterIndex == activeChapterIndex && entry.anchor == nil
+        guard let target = resolvedActiveEntry else { return false }
+        return entry == target
+    }
+
+    @objc private func onSearchSubmitted() {
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, let first = filteredEntries.first else { return }
+        hostPopover?.performClose(nil)
+        onSelect(first)
     }
 
     func controlTextDidChange(_ obj: Notification) {

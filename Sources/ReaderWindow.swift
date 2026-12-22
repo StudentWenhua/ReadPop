@@ -83,7 +83,17 @@ final class HoverIconButton: NSButton {
         trackingAreaRef = area
     }
 
+    override var isEnabled: Bool {
+        didSet {
+            if !isEnabled {
+                isHovered = false
+            }
+            updateAppearance()
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
         isHovered = true
         updateAppearance()
     }
@@ -99,9 +109,10 @@ final class HoverIconButton: NSButton {
     }
 
     private func updateAppearance() {
+        alphaValue = isEnabled ? 1.0 : 0.35
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            contentTintColor = activeTint ?? (isHovered ? .labelColor : defaultTint)
-            layer?.backgroundColor = isHovered
+            contentTintColor = activeTint ?? ((isHovered && isEnabled) ? .labelColor : defaultTint)
+            layer?.backgroundColor = (isHovered && isEnabled)
                 ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
                 : NSColor.clear.cgColor
         }
@@ -733,6 +744,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     }
 
     func showLibrary(present: Bool = true) {
+        session.flushProgressNow()
         viewMode = .library
         libraryView.setActiveItemID(session.activeLibraryItemID)
         libraryView.reloadData()
@@ -985,7 +997,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
             titleLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 8),
             titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 165),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: topBar.widthAnchor, multiplier: 0.42),
 
             metaLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 7),
             metaLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
@@ -1339,8 +1351,12 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         prevChapterButton.isEnabled = session.canGoPreviousChapter
         nextChapterButton.isEnabled = session.canGoNextChapter
         if multiChapter {
-            let pct = Int(round(Double(session.currentChapterIndex + 1) / Double(session.chaptersCount) * 100.0))
-            chapterCountLabel.stringValue = "\(pct)%"
+            let pct = Double(session.currentChapterIndex + 1) / Double(session.chaptersCount) * 100.0
+            if pct > 0 && pct < 1.0 {
+                chapterCountLabel.stringValue = String(format: "%.1f%%", max(0.1, pct))
+            } else {
+                chapterCountLabel.stringValue = "\(Int(round(pct)))%"
+            }
             chapterCountLabel.toolTip = "\(session.currentChapterIndex + 1) / \(session.chaptersCount)"
         }
         let chTitle = session.currentChapterTitle.isEmpty ? l10n.tocTooltip : session.currentChapterTitle
@@ -1905,12 +1921,12 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     @objc private func onPrevious() {
         lastManualScrollTime = .distantPast
-        engine.previousSentence()
+        session.previousSentence(autoPlay: true)
     }
 
     @objc private func onNext() {
         lastManualScrollTime = .distantPast
-        engine.nextSentence()
+        session.nextSentence(autoPlay: true)
     }
 
     @objc private func onTogglePin() {
@@ -2197,12 +2213,12 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         case 126: // Up arrow
             guard viewMode == .reader, session.hasActiveDocument else { return false }
             lastManualScrollTime = .distantPast
-            engine.previousParagraph()
+            session.previousParagraph(autoPlay: true)
             return true
         case 125: // Down arrow
             guard viewMode == .reader, session.hasActiveDocument else { return false }
             lastManualScrollTime = .distantPast
-            engine.nextParagraph()
+            session.nextParagraph(autoPlay: true)
             return true
         case 33: // [
             guard session.hasActiveDocument else { return false }

@@ -761,6 +761,19 @@ struct L10n: Sendable {
         }
     }
 
+    func chapterNumber(_ index: Int) -> String {
+        switch language {
+        case .en: return "Section \(index)"
+        case .zhHans: return "第 \(index) 节"
+        case .zhHant: return "第 \(index) 節"
+        case .ja: return "第\(index)節"
+        case .ko: return "\(index)절"
+        case .es: return "Sección \(index)"
+        case .fr: return "Section \(index)"
+        case .de: return "Abschnitt \(index)"
+        }
+    }
+
     var menuContinueReading: String {
         switch language {
         case .en: return "Continue Reading"

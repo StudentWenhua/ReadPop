@@ -1837,6 +1837,7 @@ enum ReadPopUnitTests {
             <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
           </manifest>
           <spine toc="ncx"><itemref idref="p1"/></spine>
+          <guide><reference type="text" title="Start" href="p1.xhtml"/></guide>
         </package>'''.encode("utf-8"),
             "OEBPS/toc.ncx": '''<?xml version="1.0" encoding="UTF-8"?>
         <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
@@ -1931,9 +1932,10 @@ enum ReadPopUnitTests {
                     try expect(ch2.displayText.contains("GB18030 中文编码章节"))
                 }
 
-                // EPUB 2 NCX nested TOC + literal symbols preserved
+                // EPUB 2 NCX nested TOC + <guide type="text"> startChapterIndex + literal symbols preserved
                 let book2 = try EPUBParser.open(url: fixtures.epub2NCX)
                 try expectEqual(book2.title, "EPUB2 Classic")
+                try expectEqual(book2.startChapterIndex, 0)
                 try expectEqual(book2.toc.count, 2)
                 try expectEqual(book2.toc[0].level, 0)
                 try expectEqual(book2.toc[1].level, 1)
@@ -2122,8 +2124,28 @@ enum ReadPopUnitTests {
                 try expectEqual(session.currentChapterIndex, 1)
                 try expectEqual(engine.state.activeIndex, sec2Index)
 
-                // 5. Auto-advance across EPUB Spine chapters when chapter playback finishes
+                // 5. Seamless cross-chapter sentence & paragraph navigation (next/prev across spine boundary)
                 let lastSegOfCh1 = (session.currentDocument?.segments.count ?? 1) - 1
+                engine.jumpTo(index: lastSegOfCh1, autoPlay: false)
+                session.nextSentence(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 2, "nextSentence at chapter end must cross into next chapter")
+                try expectEqual(engine.currentSegmentIndex, 0, "nextSentence crossing chapter must start at segment 0")
+
+                session.previousSentence(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 1, "previousSentence at chapter start must cross back to previous chapter")
+                try expectEqual(engine.currentSegmentIndex, lastSegOfCh1, "previousSentence crossing back must land on last segment")
+
+                engine.jumpTo(index: lastSegOfCh1, autoPlay: false)
+                session.nextParagraph(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 2, "nextParagraph at last paragraph must cross into next chapter")
+
+                session.previousParagraph(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 1, "previousParagraph at first paragraph must cross back to previous chapter")
+                let lastParaOfCh1 = session.currentDocument?.segments.last?.paragraphIndex ?? 0
+                let firstSegOfLastPara = session.currentDocument?.segments.firstIndex(where: { $0.paragraphIndex == lastParaOfCh1 }) ?? 0
+                try expectEqual(engine.currentSegmentIndex, firstSegOfLastPara, "previousParagraph crossing back must land on last paragraph start")
+
+                // 6. Auto-advance across EPUB Spine chapters when chapter playback finishes
                 engine.jumpTo(index: lastSegOfCh1, autoPlay: true)
                 let deadline = Date().addingTimeInterval(3.0)
                 while session.currentChapterIndex < 2 && Date() < deadline {
@@ -2167,7 +2189,7 @@ enum ReadPopUnitTests {
                     s.saveToLibraryTooltip, s.savedInLibraryTooltip, s.librarySearchPlaceholder,
                     s.libraryEmptyTitle, s.libraryEmptySubtitle,
                     s.menuContinueReading, s.menuRemoveFromLibrary,
-                    s.tocTooltip, s.tocSearchPlaceholder, s.prevChapterTooltip, s.nextChapterTooltip,
+                    s.tocTooltip, s.tocSearchPlaceholder, s.chapterNumber(3), s.prevChapterTooltip, s.nextChapterTooltip,
                     s.chapterProgress(chapter: 1, totalChapters: 10, percent: 15),
                     s.segmentProgress(current: 2, total: 10, percent: 20),
                     s.justNow,

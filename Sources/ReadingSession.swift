@@ -71,7 +71,19 @@ final class ReadingSession {
                     return t
                 }
             }
-            return "Chapter \(currentChapterIndex + 1)"
+            // If this spine item wasn't listed in TOC, prefer an in-page heading before falling back to localized section number.
+            if let doc = currentDocument,
+               let heading = doc.blocks.first(where: {
+                   if case .heading = $0.kind { return true }
+                   return false
+               }) {
+                let text = (doc.displayText as NSString).substring(with: heading.displayRange)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty && text.count <= 48 {
+                    return text
+                }
+            }
+            return L10n(language: engine.config.resolvedLanguage).chapterNumber(currentChapterIndex + 1)
         case .single(_, let title, _, _, _, _, let toc):
             if let activeSeg = engine.state.activeIndex,
                let doc = currentDocument,
@@ -117,7 +129,6 @@ final class ReadingSession {
         loaded = newLoaded
         activeLibraryItemID = existing?.id
 
-        let targetChapter = startChapter ?? existing?.chapterIndex ?? 0
         let targetSegment = startSegment ?? existing?.segmentIndex ?? 0
         let fallbackSnippet = (startSegment == nil) ? existing?.segmentSnippet : nil
 
@@ -134,7 +145,9 @@ final class ReadingSession {
             onSessionChanged?()
 
         case .epub(let book, _, _):
-            let clampedChapter = max(0, min(book.spine.count - 1, targetChapter))
+            let defaultChapter = book.startChapterIndex ?? 0
+            let resolvedChapter = startChapter ?? existing?.chapterIndex ?? defaultChapter
+            let clampedChapter = max(0, min(book.spine.count - 1, resolvedChapter))
             if !loadEPUBChapter(
                 book: book,
                 startingAt: clampedChapter,
@@ -187,6 +200,87 @@ final class ReadingSession {
     }
 
     // MARK: - Chapter & TOC Navigation
+
+    // MARK: - Seamless Cross-Chapter Navigation
+
+    enum ChapterLandingPosition {
+        case index(Int)
+        case lastSegment
+        case lastParagraphStart
+    }
+
+    func nextSentence(autoPlay: Bool = true) {
+        guard let doc = currentDocument, !doc.segments.isEmpty else { return }
+        let idx = engine.currentSegmentIndex
+        if idx + 1 < doc.segments.count {
+            engine.nextSentence()
+            return
+        }
+        if canGoNextChapter {
+            nextChapter(autoPlay: autoPlay)
+        }
+    }
+
+    func previousSentence(autoPlay: Bool = true) {
+        guard let doc = currentDocument, !doc.segments.isEmpty else { return }
+        if engine.shouldRestartCurrentSentenceOnPrevious {
+            engine.previousSentence()
+            return
+        }
+        let idx = engine.currentSegmentIndex
+        if idx > 0 {
+            engine.previousSentence()
+            return
+        }
+        if case .epub(let book, _, _) = loaded, currentChapterIndex > 0 {
+            flushProgressNow()
+            _ = loadEPUBChapter(
+                book: book,
+                startingAt: currentChapterIndex - 1,
+                direction: -1,
+                requestedSegment: 0,
+                fallbackSnippet: nil,
+                landing: .lastSegment,
+                autoPlay: autoPlay
+            )
+        }
+    }
+
+    func nextParagraph(autoPlay: Bool = true) {
+        guard let doc = currentDocument, !doc.segments.isEmpty else { return }
+        let idx = max(0, min(doc.segments.count - 1, engine.currentSegmentIndex))
+        let curPara = doc.segments[idx].paragraphIndex
+        if doc.segments.contains(where: { $0.paragraphIndex > curPara }) {
+            engine.nextParagraph()
+            return
+        }
+        if canGoNextChapter {
+            nextChapter(autoPlay: autoPlay)
+        }
+    }
+
+    func previousParagraph(autoPlay: Bool = true) {
+        guard let doc = currentDocument, !doc.segments.isEmpty else { return }
+        let idx = max(0, min(doc.segments.count - 1, engine.currentSegmentIndex))
+        let curPara = doc.segments[idx].paragraphIndex
+        let firstOfCur = doc.segments.firstIndex(where: { $0.paragraphIndex == curPara }) ?? 0
+        if firstOfCur < idx || curPara > 0 {
+            engine.previousParagraph()
+            return
+        }
+        if case .epub(let book, _, _) = loaded, currentChapterIndex > 0 {
+            flushProgressNow()
+            _ = loadEPUBChapter(
+                book: book,
+                startingAt: currentChapterIndex - 1,
+                direction: -1,
+                requestedSegment: 0,
+                fallbackSnippet: nil,
+                landing: .lastParagraphStart,
+                autoPlay: autoPlay
+            )
+        }
+    }
 
     func nextChapter(autoPlay: Bool = true) {
         guard case .epub(let book, _, _) = loaded else { return }
@@ -297,6 +391,7 @@ final class ReadingSession {
         requestedSegment: Int,
         fallbackSnippet: String?,
         targetAnchor: String? = nil,
+        landing: ChapterLandingPosition? = nil,
         autoPlay: Bool
     ) -> Bool {
         var idx = max(0, min(book.spine.count - 1, startIdx))
@@ -324,6 +419,16 @@ final class ReadingSession {
                 let resolvedSeg: Int
                 if let anchor = targetAnchor, let anchorSeg = doc.anchorToSegment[anchor] {
                     resolvedSeg = anchorSeg
+                } else if let landing {
+                    switch landing {
+                    case .index(let i):
+                        resolvedSeg = max(0, min(doc.segments.count - 1, i))
+                    case .lastSegment:
+                        resolvedSeg = doc.segments.count - 1
+                    case .lastParagraphStart:
+                        let lastPara = doc.segments.last?.paragraphIndex ?? 0
+                        resolvedSeg = doc.segments.firstIndex(where: { $0.paragraphIndex == lastPara }) ?? 0
+                    }
                 } else if idx == startIdx {
                     resolvedSeg = resolveStartSegment(
                         in: doc,
@@ -336,7 +441,7 @@ final class ReadingSession {
 
                 engine.load(document: doc, startIndex: resolvedSeg, autoPlay: autoPlay)
                 preParseNextChapter(book: book, after: idx)
-                scheduleDebouncedProgressSave()
+                persistProgressIfBookmarked()
                 onSessionChanged?()
                 return true
             }
