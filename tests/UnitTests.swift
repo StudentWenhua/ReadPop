@@ -452,7 +452,6 @@ enum ReadPopUnitTests {
                     loc.pinTooltip,
                     loc.pinnedTooltip,
                     loc.unpinnedTooltip,
-                    loc.fontSizeTooltip,
                     loc.moreOptionsTooltip,
                     loc.menuFontSize,
                     loc.menuFontLarger,

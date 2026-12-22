@@ -251,19 +251,6 @@ struct L10n: Sendable {
         }
     }
 
-    var fontSizeTooltip: String {
-        switch language {
-        case .en: return "Text size (⌘+ / ⌘-)"
-        case .zhHans: return "字号 (⌘+ / ⌘-)"
-        case .zhHant: return "字號 (⌘+ / ⌘-)"
-        case .ja: return "文字サイズ (⌘+ / ⌘-)"
-        case .ko: return "글자 크기 (⌘+ / ⌘-)"
-        case .es: return "Tamaño de texto (⌘+ / ⌘-)"
-        case .fr: return "Taille du texte (⌘+ / ⌘-)"
-        case .de: return "Textgröße (⌘+ / ⌘-)"
-        }
-    }
-
     var moreOptionsTooltip: String {
         switch language {
         case .en: return "Text size, language & config"

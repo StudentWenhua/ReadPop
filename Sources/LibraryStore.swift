@@ -7,8 +7,6 @@ struct LibraryItem: Codable, Equatable, Sendable, Identifiable {
     var author: String?
     /// Relative filename inside `files/` (for copied EPUB/MD/TXT) or `snippets/` (for text excerpts).
     var storedFileName: String?
-    /// Original file path at the time of saving (informational / matching hint only; never required to read).
-    var originalFilePath: String?
     var contentHash: String
     var chapterIndex: Int
     var totalChapters: Int
@@ -262,7 +260,6 @@ final class LibraryStore {
             title: title,
             author: author,
             storedFileName: storedFileName,
-            originalFilePath: fileURL?.standardizedFileURL.path,
             contentHash: contentHash,
             chapterIndex: chapterIndex,
             totalChapters: max(1, totalChapters),
