@@ -1796,6 +1796,9 @@ enum ReadPopUnitTests {
               <div class="chapter-head"><p class="chapter-head">小<br/> 丑</p></div>
               <h1 id="sec1">第一章<br/>绯 红</h1>
               <p>清晨薄雾，&nbsp;林间有<ruby>漢字<rt>かんじ</rt></ruby>注音，含<em>斜体</em>和<strong>粗体</strong>。</p>
+              <span role="doc-pageheader">RUNNING_HEADER_SKIP</span>
+              <span style="display: none">INLINE_HIDDEN_SKIP</span>
+              <aside epub:type="footnote"><p>POPUP_FOOTNOTE_SKIP</p></aside>
               <p>第一段。<br/>换行后的第二段。</p>
               <h2 id="sec2">第一章 迷雾</h2>
               <blockquote>凡事预则立。</blockquote>
@@ -1917,6 +1920,9 @@ enum ReadPopUnitTests {
                     // Chapter 1: <head><title> stripped, <rt> stripped, &nbsp; decoded, <br> smart-joined in heading/tiny labels & split in prose
                     let ch1 = try EPUBParser.parseChapter(book: book, at: 1)
                     try expect(!ch1.displayText.contains("SHOULD_NOT_APPEAR"), "<head><title> must not leak into text")
+                    try expect(!ch1.displayText.contains("RUNNING_HEADER_SKIP"), "W3C doc-pageheader must be skipped")
+                    try expect(!ch1.displayText.contains("INLINE_HIDDEN_SKIP"), "Inline display:none must be skipped")
+                    try expect(!ch1.displayText.contains("POPUP_FOOTNOTE_SKIP"), "EPUB3 popup footnote aside must be skipped")
                     try expect(!ch1.displayText.contains("かんじ"), "<rt> furigana must be stripped")
                     try expect(ch1.displayText.contains("漢字"), "Base ruby text must be preserved")
                     try expect(ch1.displayText.contains("小丑"), "Short decorative <br/> label should stay on one line")
@@ -1950,9 +1956,16 @@ enum ReadPopUnitTests {
                 ---
                 title: Ignored Frontmatter
                 ---
+                <!-- HTML comment should be skipped -->
+                <div align="center">
                 # Guide Title
+                </div>
 
-                Intro with **bold**, *italic*, and `code()`.
+                Intro with **bold**, *italic*, and `<div>` code().
+
+                <details>
+                <summary><strong>FAQ Title</strong></summary>
+                </details>
 
                 ## Deep Dive
 
@@ -1968,6 +1981,10 @@ enum ReadPopUnitTests {
                 try expectEqual(loadedMD.title, "Guide Title")
                 if case .single(_, _, _, _, _, let doc, let toc) = loadedMD {
                     try expectEqual(toc.count, 2)
+                    try expect(!doc.displayText.contains("HTML comment"), "HTML comments must be stripped")
+                    try expect(!doc.displayText.contains("align="), "Raw HTML wrapper tags must be stripped")
+                    try expect(doc.displayText.contains("FAQ Title"), "Visible text inside HTML tags must be preserved")
+                    try expect(doc.displayText.contains("<div>"), "HTML inside inline backtick code must be preserved")
                     try expect(doc.displayText.contains("• First bullet"))
                     try expect(doc.segments.contains(where: { $0.text == "First bullet" }), "Bullet prefix must not be spoken")
                     try expect(doc.blocks.contains(where: { $0.kind == .heading(level: 1) }))

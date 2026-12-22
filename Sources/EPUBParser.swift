@@ -429,17 +429,31 @@ private struct HTMLBlockExtractor {
         if Self.skipTags.contains(tag) {
             return
         }
-        // Standard EPUB 3 / HTML accessibility compliance: skip hidden elements and print pagebreak markers.
+        // Standard W3C EPUB 3.3 / DPUB-ARIA / HTML5 compliance:
+        // skip hidden elements, inline display:none/visibility:hidden, print pagebreaks,
+        // running page headers/footers, and EPUB 3 popup footnote asides.
         if xmlAttribute(node, matchingLocalName: "hidden") != nil
             || xmlAttribute(node, matchingLocalName: "aria-hidden")?.lowercased() == "true" {
             return
         }
-        if let epubType = xmlAttribute(node, matchingLocalName: "type")?.lowercased(),
-           epubType.split(whereSeparator: { $0.isWhitespace }).contains("pagebreak") {
+        if let style = xmlAttribute(node, matchingLocalName: "style"),
+           isInlineHiddenStyle(style) {
+            return
+        }
+        let epubTypes: Set<String> = Set(
+            (xmlAttribute(node, matchingLocalName: "type") ?? "")
+                .lowercased()
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
+        )
+        if !epubTypes.isDisjoint(with: ["pagebreak", "pageheader", "pagefooter"]) {
+            return
+        }
+        if tag == "aside", !epubTypes.isDisjoint(with: ["footnote", "rearnote", "endnote"]) {
             return
         }
         if let role = xmlAttribute(node, matchingLocalName: "role")?.lowercased(),
-           role == "doc-pagebreak" {
+           ["doc-pagebreak", "doc-pageheader", "doc-pagefooter"].contains(role) {
             return
         }
 
@@ -1033,6 +1047,15 @@ private final class NCXXMLDelegate: NSObject, XMLParserDelegate {
             level: frame.level
         ))
     }
+}
+
+private func isInlineHiddenStyle(_ rawStyle: String) -> Bool {
+    let normalized = rawStyle
+        .lowercased()
+        .replacingOccurrences(of: " ", with: "")
+        .replacingOccurrences(of: "\t", with: "")
+        .replacingOccurrences(of: "\n", with: "")
+    return normalized.contains("display:none") || normalized.contains("visibility:hidden")
 }
 
 private func isCJKChar(_ ch: Character) -> Bool {

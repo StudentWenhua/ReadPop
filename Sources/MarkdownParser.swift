@@ -81,6 +81,16 @@ enum MarkdownParser {
                 continue
             }
 
+            // Skip multi-line HTML comments outside code fences (CommonMark 4.6)
+            if trimmed.hasPrefix("<!--") {
+                flushParagraph()
+                while i < lines.count && !lines[i].contains("-->") {
+                    i += 1
+                }
+                i += 1
+                continue
+            }
+
             // Blank line ends paragraph
             if trimmed.isEmpty {
                 flushParagraph()
@@ -274,12 +284,15 @@ enum MarkdownParser {
     // MARK: - Inline Parser
 
     private static func parseInline(_ input: String) -> (text: String, spans: [InlineStyleSpan]) {
-        // First simplify links, images, and Obsidian wikilinks before scanning inline emphasis/code.
-        var preprocessed = input
+        // Simplify links, images, Obsidian wikilinks, and strip HTML comments/tags outside inline code.
+        var preprocessed = stripRawHTMLOutsideCode(input)
         preprocessed = replaceRegex(preprocessed, pattern: #"\[\[[^\]|]+\|([^\]]+)\]\]"#, with: "$1")
         preprocessed = replaceRegex(preprocessed, pattern: #"\[\[([^\]]+)\]\]"#, with: "$1")
         preprocessed = replaceRegex(preprocessed, pattern: #"!\[([^\]]*)\]\([^)]+\)"#, with: "$1")
         preprocessed = replaceRegex(preprocessed, pattern: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1")
+        preprocessed = preprocessed
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let chars = Array(preprocessed)
         let n = chars.count
@@ -328,7 +341,7 @@ enum MarkdownParser {
             if i + 1 < n && ((chars[i] == "*" && chars[i + 1] == "*") || (chars[i] == "_" && chars[i + 1] == "_")) {
                 let delim = chars[i]
                 if let close = findClosingDouble(chars, from: i + 2, delimiter: delim) {
-                    let inner = String(chars[(i + 2)..<close])
+                    let inner = String(chars[(i + 2)..<close]).replacingOccurrences(of: "`", with: "")
                     if !inner.isEmpty {
                         let loc = out.utf16.count
                         out.append(inner)
@@ -411,6 +424,46 @@ enum MarkdownParser {
             j += 1
         }
         return nil
+    }
+
+    /// Strips CommonMark HTML comments and raw HTML tags outside inline `` `...` `` code spans
+    /// while preserving visible inner text (e.g. `<summary><strong>FAQ</strong></summary>` -> `FAQ`).
+    private static func stripRawHTMLOutsideCode(_ input: String) -> String {
+        let chars = Array(input)
+        let n = chars.count
+        var result = ""
+        result.reserveCapacity(n)
+
+        var segmentStart = 0
+        var i = 0
+        while i < n {
+            if chars[i] == "`", let close = findClosingSingle(chars, from: i + 1, delimiter: "`") {
+                if segmentStart < i {
+                    result.append(cleanHTMLChunk(String(chars[segmentStart..<i])))
+                }
+                result.append(contentsOf: chars[i...close])
+                i = close + 1
+                segmentStart = i
+            } else {
+                i += 1
+            }
+        }
+        if segmentStart < n {
+            result.append(cleanHTMLChunk(String(chars[segmentStart..<n])))
+        }
+        return result
+    }
+
+    private static func cleanHTMLChunk(_ chunk: String) -> String {
+        var s = replaceRegex(chunk, pattern: #"<!--[\s\S]*?-->"#, with: " ")
+        s = replaceRegex(s, pattern: #"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\s*/?>"#, with: " ")
+        return s
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
     }
 
     private static func replaceRegex(_ text: String, pattern: String, with template: String) -> String {
