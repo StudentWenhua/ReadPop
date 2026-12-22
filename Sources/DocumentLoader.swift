@@ -12,6 +12,8 @@ enum DocumentKind: String, Codable, Equatable, Sendable {
 
 enum DocumentLoadError: Error, LocalizedError, Sendable {
     case fileNotFound(String)
+    case fileInTrash(String)
+    case permissionDenied(String)
     case unsupportedFileType(String)
     case fileTooLarge(String, Int)
     case binaryFileNotSupported(String)
@@ -19,7 +21,9 @@ enum DocumentLoadError: Error, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .fileNotFound(let path): return "File not found: \(path)"
+        case .fileNotFound(let name): return "File not found: \(name)"
+        case .fileInTrash(let name): return "\"\(name)\" is in the Trash. Put it back before opening."
+        case .permissionDenied(let name): return "Permission denied when reading \"\(name)\"."
         case .unsupportedFileType(let name): return "Unsupported file type: \(name)"
         case .fileTooLarge(let name, let mb): return "File '\(name)' exceeds the \(mb) MB plain-text limit"
         case .binaryFileNotSupported(let name): return "'\(name)' appears to be a binary file"
@@ -78,6 +82,31 @@ enum LoadedDocument: Sendable {
         case .epub(_, _, let hash): return hash
         case .pagedText(_, _, let hash): return hash
         case .single(_, _, _, _, let hash, _, _): return hash
+        }
+    }
+
+    /// Rebinds the backing file URL (and lazy EPUB/TXT readers) to an identical copy on disk,
+    /// e.g. ReadPop's internal Library copy, so deleting the user's original file never interrupts reading.
+    func rebound(toFileURL newURL: URL) -> LoadedDocument {
+        let resolved = newURL.standardizedFileURL
+        switch self {
+        case .epub(let book, let currentURL, let hash):
+            if currentURL.standardizedFileURL.path == resolved.path { return self }
+            guard let reboundBook = try? book.rebound(to: resolved) else { return self }
+            return .epub(book: reboundBook, fileURL: resolved, contentHash: hash)
+        case .pagedText(let book, let currentURL, let hash):
+            if currentURL.standardizedFileURL.path == resolved.path { return self }
+            return .pagedText(book: book.rebound(to: resolved), fileURL: resolved, contentHash: hash)
+        case .single(let kind, let title, let author, _, let hash, let document, let toc):
+            return .single(
+                kind: kind,
+                title: title,
+                author: author,
+                fileURL: resolved,
+                contentHash: hash,
+                document: document,
+                toc: toc
+            )
         }
     }
 }
@@ -313,16 +342,54 @@ enum DocumentLoader {
         )
     }
 
+    /// Detects whether a file URL resides inside macOS Trash (`~/.Trash` or volume `/.Trashes`).
+    static func isInTrash(_ url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let components = standardized.pathComponents
+        if components.contains(".Trash") || components.contains(".Trashes") {
+            return true
+        }
+        var relationship: FileManager.URLRelationship = .other
+        if (try? FileManager.default.getRelationship(
+            &relationship,
+            of: .trashDirectory,
+            in: .userDomainMask,
+            toItemAt: standardized
+        )) != nil, relationship == .contains {
+            return true
+        }
+        return false
+    }
+
     static func loadFile(at rawURL: URL) throws -> LoadedDocument {
         guard let url = normalizeFileURL(rawURL) else {
-            throw DocumentLoadError.fileNotFound(rawURL.path)
+            throw DocumentLoadError.fileNotFound(rawURL.lastPathComponent)
+        }
+        if isInTrash(url) {
+            throw DocumentLoadError.fileInTrash(url.lastPathComponent)
         }
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw DocumentLoadError.fileNotFound(url.path)
+            throw DocumentLoadError.fileNotFound(url.lastPathComponent)
+        }
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            throw DocumentLoadError.permissionDenied(url.lastPathComponent)
         }
         guard let kind = classifyFileURL(url) else {
             throw DocumentLoadError.unsupportedFileType(url.lastPathComponent)
         }
+
+        do {
+            return try loadClassifiedFile(at: url, kind: kind)
+        } catch let err as DocumentLoadError {
+            throw err
+        } catch let err as CocoaError where err.code == .fileReadNoPermission {
+            throw DocumentLoadError.permissionDenied(url.lastPathComponent)
+        } catch let err as NSError where err.domain == NSPOSIXErrorDomain && (err.code == Int(EPERM) || err.code == Int(EACCES)) {
+            throw DocumentLoadError.permissionDenied(url.lastPathComponent)
+        }
+    }
+
+    private static func loadClassifiedFile(at url: URL, kind: DocumentKind) throws -> LoadedDocument {
 
         switch kind {
         case .epub:

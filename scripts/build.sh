@@ -26,6 +26,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <string>ReadPop</string>
     <key>CFBundleDisplayName</key>
     <string>ReadPop</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -130,6 +132,10 @@ PLIST
     "$ROOT_DIR/Sources/ReaderWindow.swift" \
     "$ROOT_DIR/Sources/CLIDispatcher.swift" \
     "$ROOT_DIR/Sources/main.swift"
+
+if [ -f "$ROOT_DIR/Resources/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+fi
 
 chmod +x "$MACOS_DIR/ReadPop"
 codesign --force --sign - "$APP_DIR" >/dev/null 2>&1 || true

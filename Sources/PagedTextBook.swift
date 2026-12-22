@@ -24,6 +24,17 @@ struct PagedTextBook: Sendable {
         String.Encoding(rawValue: encodingRawValue)
     }
 
+    /// Rebinds this paged text book to an identical managed copy on disk with zero re-indexing.
+    func rebound(to url: URL) -> PagedTextBook {
+        PagedTextBook(
+            title: title,
+            fileURL: url.standardizedFileURL,
+            encodingRawValue: encodingRawValue,
+            slices: slices,
+            toc: toc
+        )
+    }
+
     /// Scans a plain-text file lazily to build a lightweight chapter index.
     /// Returns `nil` for small single-section files (`<= 128 KB` with fewer than 2 detected headings),
     /// allowing those to stay as zero-chrome single-page documents.

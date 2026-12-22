@@ -743,7 +743,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             let loaded = try DocumentLoader.loadFile(at: url)
             showLoadedDocument(loaded, autoPlay: autoPlay)
         } catch {
-            showTransientError(error.localizedDescription)
+            presentAlert(l10n.localizedLoadError(error))
         }
     }
 
@@ -1190,6 +1190,9 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         session.onPlaybackStateChanged = { [weak self] state in
             self?.handleStateChange(state)
         }
+        session.onError = { [weak self] message in
+            self?.presentAlert(message)
+        }
         session.library.onChange = { [weak self] in
             guard let self else { return }
             self.libraryView.setActiveItemID(self.session.activeLibraryItemID)
@@ -1215,7 +1218,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
                 self.viewMode = .reader
                 self.updateViewModeUI()
             case .failure(let err):
-                self.showTransientError(err.localizedDescription)
+                self.presentAlert(self.l10n.localizedLoadError(err))
             }
         }
         libraryView.onRemoveItem = { [weak self] item in
@@ -1679,9 +1682,13 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         bookmarkButton.toolTip = saved ? l10n.savedInLibraryTooltip : l10n.saveToLibraryTooltip
     }
 
-    private func showTransientError(_ message: String) {
-        metaLabel.stringValue = message
-        metaLabel.toolTip = message
+    private func presentAlert(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "ReadPop"
+        alert.informativeText = message
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     // MARK: - Appearance & State Rendering

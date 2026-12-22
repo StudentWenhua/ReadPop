@@ -140,13 +140,22 @@ final class ReadingSession {
         documentGeneration &+= 1
 
         let existing = library.findItem(fileURL: newLoaded.fileURL, contentHash: newLoaded.contentHash)
-        loaded = newLoaded
+        // If this document is already saved in the Library with a managed copy, bind immediately
+        // to ReadPop's internal copy so deleting or moving the original file mid-read never breaks playback.
+        var effectiveLoaded = newLoaded
+        if let existing,
+           existing.kind != .snippet,
+           let managedURL = library.managedFileURL(for: existing),
+           FileManager.default.fileExists(atPath: managedURL.path) {
+            effectiveLoaded = newLoaded.rebound(toFileURL: managedURL)
+        }
+        loaded = effectiveLoaded
         activeLibraryItemID = existing?.id
 
         let targetSegment = startSegment ?? existing?.segmentIndex ?? 0
         let fallbackSnippet = (startSegment == nil) ? existing?.segmentSnippet : nil
 
-        switch newLoaded {
+        switch effectiveLoaded {
         case .single(_, _, _, _, _, let doc, _):
             currentChapterIndex = 0
             currentDocument = doc
@@ -163,7 +172,7 @@ final class ReadingSession {
             let resolvedChapter = startChapter ?? existing?.chapterIndex ?? defaultChapter
             let clampedChapter = max(0, min(book.spine.count - 1, resolvedChapter))
             if !loadMultiChapter(
-                loaded: newLoaded,
+                loaded: effectiveLoaded,
                 startingAt: clampedChapter,
                 direction: 1,
                 requestedSegment: targetSegment,
@@ -172,7 +181,7 @@ final class ReadingSession {
             ) {
                 if clampedChapter > 0 {
                     _ = loadMultiChapter(
-                        loaded: newLoaded,
+                        loaded: effectiveLoaded,
                         startingAt: 0,
                         direction: 1,
                         requestedSegment: 0,
@@ -186,7 +195,7 @@ final class ReadingSession {
             let resolvedChapter = startChapter ?? existing?.chapterIndex ?? 0
             let clampedChapter = max(0, min(book.slices.count - 1, resolvedChapter))
             if !loadMultiChapter(
-                loaded: newLoaded,
+                loaded: effectiveLoaded,
                 startingAt: clampedChapter,
                 direction: 1,
                 requestedSegment: targetSegment,
@@ -195,7 +204,7 @@ final class ReadingSession {
             ) {
                 if clampedChapter > 0 {
                     _ = loadMultiChapter(
-                        loaded: newLoaded,
+                        loaded: effectiveLoaded,
                         startingAt: 0,
                         direction: 1,
                         requestedSegment: 0,
@@ -455,9 +464,18 @@ final class ReadingSession {
     // MARK: - Bookmarking (Explicit Only)
 
     func toggleBookmark() {
-        if let existingID = activeLibraryItemID, library.item(withID: existingID) != nil {
+        if let existingID = activeLibraryItemID, let existingItem = library.item(withID: existingID) {
             progressSaveTask?.cancel()
             progressSaveTask = nil
+            // If currently reading from the managed copy and the original file still exists,
+            // switch the active session back to the original file before deleting the managed copy.
+            if let currentLoaded = loaded,
+               existingItem.kind != .snippet,
+               let origPath = existingItem.originalFilePath,
+               FileManager.default.fileExists(atPath: origPath),
+               FileManager.default.isReadableFile(atPath: origPath) {
+                self.loaded = currentLoaded.rebound(toFileURL: URL(fileURLWithPath: origPath))
+            }
             library.removeItem(id: existingID)
             activeLibraryItemID = nil
             onSessionChanged?()
@@ -484,6 +502,20 @@ final class ReadingSession {
             segmentSnippet: snippetPreview,
             progress: progress
         )
+
+        // Never leave a file-backed Library entry silently un-managed if copying failed.
+        if loaded.kind != .snippet, loaded.fileURL != nil {
+            guard let managedURL = library.managedFileURL(for: saved),
+                  FileManager.default.fileExists(atPath: managedURL.path) else {
+                library.removeItem(id: saved.id)
+                onError?(L10n(language: engine.config.resolvedLanguage).errorManagedCopyFailed)
+                return
+            }
+            // Immediately switch the active session to ReadPop's internal managed copy so deleting
+            // the user's original file right after bookmarking never breaks subsequent chapter loads.
+            self.loaded = loaded.rebound(toFileURL: managedURL)
+        }
+
         activeLibraryItemID = saved.id
         onSessionChanged?()
     }

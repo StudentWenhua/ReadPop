@@ -203,15 +203,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     private func openFirstSupportedURL(_ urls: [URL]) -> Bool {
-        guard let supported = urls.compactMap({ DocumentLoader.normalizeFileURL($0) })
-            .first(where: { DocumentLoader.isSupportedFileURL($0) }) else {
+        let normalized = urls.compactMap { DocumentLoader.normalizeFileURL($0) }
+        let target: URL
+        if let supported = normalized.first(where: { DocumentLoader.isSupportedFileURL($0) }) {
+            target = supported
+        } else if let trashed = normalized.first(where: { DocumentLoader.isInTrash($0) }) {
+            target = trashed
+        } else {
             return false
         }
         let configChanged = syncConfigIfNeeded()
         do {
-            let loaded = try DocumentLoader.loadFile(at: supported)
+            let loaded = try DocumentLoader.loadFile(at: target)
             if !configChanged, let prev = lastContentHash, prev == loaded.contentHash,
-               session.loaded?.fileURL == loaded.fileURL {
+               session.loaded?.contentHash == loaded.contentHash {
                 windowController.presentPanel()
                 engine.togglePlayPause()
                 return true
@@ -220,10 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             windowController.showLoadedDocument(loaded, autoPlay: true)
             return true
         } catch {
+            let l10n = L10n(language: engine.config.resolvedLanguage)
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "ReadPop"
-            alert.informativeText = error.localizedDescription
+            alert.informativeText = l10n.localizedLoadError(error)
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
             return false

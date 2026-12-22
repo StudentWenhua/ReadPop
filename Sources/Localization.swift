@@ -839,6 +839,104 @@ struct L10n: Sendable {
         }
     }
 
+    var errorManagedCopyFailed: String {
+        switch language {
+        case .en: return "Could not save a local copy to the Library. Check disk space or file permissions."
+        case .zhHans: return "无法将文件保存到资料库，请检查磁盘空间或文件权限。"
+        case .zhHant: return "無法將檔案儲存至資料庫，請檢查磁碟空間或檔案權限。"
+        case .ja: return "ライブラリにコピーを保存できませんでした。ディスク容量または権限を確認してください。"
+        case .ko: return "라이브러리에 사본을 저장할 수 없습니다. 디스크 공간이나 파일 권한을 확인하세요."
+        case .es: return "No se pudo guardar una copia en la biblioteca. Comprueba el espacio en disco o los permisos."
+        case .fr: return "Impossible d'enregistrer une copie dans la bibliothèque. Vérifiez l'espace disque ou les autorisations."
+        case .de: return "Lokale Kopie konnte nicht in der Bibliothek gespeichert werden. Prüfe Speicherplatz oder Zugriffsrechte."
+        }
+    }
+
+    func localizedLoadError(_ error: Error) -> String {
+        if let loadErr = error as? DocumentLoadError {
+            switch loadErr {
+            case .fileInTrash(let name):
+                switch language {
+                case .en: return "\"\(name)\" is in the Trash. Put it back before opening."
+                case .zhHans: return "「\(name)」位于废纸篓中，请先放回原处再打开。"
+                case .zhHant: return "「\(name)」位於垃圾桶中，請先放回原處再開啟。"
+                case .ja: return "「\(name)」はゴミ箱にあります。元に戻してから開いてください。"
+                case .ko: return "\"\(name)\" 파일이 휴지통에 있습니다. 원래 위치로 복원한 뒤 여세요."
+                case .es: return "\"\(name)\" está en la Papelera. Devuélvelo a su ubicación antes de abrirlo."
+                case .fr: return "« \(name) » est dans la Corbeille. Remettez-le à sa place avant de l'ouvrir."
+                case .de: return "„\(name)“ befindet sich im Papierkorb. Lege die Datei vor dem Öffnen zurück."
+                }
+            case .permissionDenied(let name):
+                switch language {
+                case .en: return "Cannot read \"\(name)\" due to missing file permissions."
+                case .zhHans: return "没有权限读取「\(name)」，请检查文件位置或权限。"
+                case .zhHant: return "沒有權限讀取「\(name)」，請檢查檔案位置或權限。"
+                case .ja: return "「\(name)」を読み取る権限がありません。ファイルの場所や権限を確認してください。"
+                case .ko: return "\"\(name)\" 파일을 읽을 권한이 없습니다. 위치와 권한을 확인하세요."
+                case .es: return "No hay permisos para leer \"\(name)\"."
+                case .fr: return "Autorisation refusée pour lire « \(name) »."
+                case .de: return "Keine Berechtigung zum Lesen von „\(name)“."
+                }
+            case .fileNotFound(let name):
+                switch language {
+                case .en: return "Could not find \"\(name)\"."
+                case .zhHans: return "找不到文件「\(name)」。"
+                case .zhHant: return "找不到檔案「\(name)」。"
+                case .ja: return "「\(name)」が見つかりませんでした。"
+                case .ko: return "\"\(name)\" 파일을 찾을 수 없습니다."
+                case .es: return "No se encontró \"\(name)\"."
+                case .fr: return "Fichier introuvable : « \(name) »."
+                case .de: return "„\(name)“ wurde nicht gefunden."
+                }
+            case .fileTooLarge(let name, let mb):
+                switch language {
+                case .en: return "\"\(name)\" exceeds the \(mb) MB plain-text limit."
+                case .zhHans: return "「\(name)」超过了纯文本 \(mb) MB 的上限。"
+                case .zhHant: return "「\(name)」超過了純文字 \(mb) MB 的上限。"
+                case .ja: return "「\(name)」はプレーンテキストの上限（\(mb) MB）を超えています。"
+                case .ko: return "\"\(name)\" 파일이 일반 텍스트 제한(\(mb) MB)을 초과합니다."
+                case .es: return "\"\(name)\" supera el límite de \(mb) MB para texto plano."
+                case .fr: return "« \(name) » dépasse la limite de \(mb) Mo pour le texte brut."
+                case .de: return "„\(name)“ überschreitet das Textlimit von \(mb) MB."
+                }
+            case .binaryFileNotSupported(let name):
+                switch language {
+                case .en: return "\"\(name)\" is not a readable text file."
+                case .zhHans: return "「\(name)」不是可读的文本文件。"
+                case .zhHant: return "「\(name)」不是可讀的文字檔案。"
+                case .ja: return "「\(name)」は読み取り可能なテキストファイルではありません。"
+                case .ko: return "\"\(name)\" 파일은 읽을 수 있는 텍스트 형식이 아닙니다."
+                case .es: return "\"\(name)\" no es un archivo de texto legible."
+                case .fr: return "« \(name) » n'est pas un fichier texte lisible."
+                case .de: return "„\(name)“ ist keine lesbare Textdatei."
+                }
+            case .emptyDocument(let name):
+                switch language {
+                case .en: return "No readable text found in \"\(name)\"."
+                case .zhHans: return "「\(name)」中没有可朗读的文字内容。"
+                case .zhHant: return "「\(name)」中沒有可朗讀的文字內容。"
+                case .ja: return "「\(name)」に読み上げ可能なテキストがありません。"
+                case .ko: return "\"\(name)\"에서 읽을 수 있는 텍스트를 찾을 수 없습니다."
+                case .es: return "No se encontró texto legible en \"\(name)\"."
+                case .fr: return "Aucun texte lisible trouvé dans « \(name) »."
+                case .de: return "Kein lesbarer Text in „\(name)“ gefunden."
+                }
+            case .unsupportedFileType(let name):
+                switch language {
+                case .en: return "Unsupported file type: \"\(name)\"."
+                case .zhHans: return "暂不支持打开该文件类型：「\(name)」。"
+                case .zhHant: return "暫不支援開啟此檔案類型：「\(name)」。"
+                case .ja: return "未対応のファイル形式です：「\(name)」"
+                case .ko: return "지원하지 않는 파일 형식입니다: \"\(name)\""
+                case .es: return "Tipo de archivo no compatible: \"\(name)\"."
+                case .fr: return "Type de fichier non pris en charge : « \(name) »."
+                case .de: return "Nicht unterstützter Dateityp: „\(name)“."
+                }
+            }
+        }
+        return error.localizedDescription
+    }
+
     static func formatProgressPercent(_ progress: Double) -> String {
         guard progress.isFinite else { return "0%" }
         let clamped = max(0.0, min(1.0, progress))

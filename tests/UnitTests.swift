@@ -2297,7 +2297,80 @@ enum ReadPopUnitTests {
             try expectEqual(model.chapters[0].baseUTF16Offset, 0)
         }
 
+        await runner.runOnMain("ReadingSession rebinds live session to managed copy on bookmark so deleting original never breaks chapter loads") {
+            try await withTempDir("readpop-rebind") { dir in
+                let fixtures = try buildTestEPUBFixtures(in: dir)
+                let store = LibraryStore(baseDirectory: dir.appendingPathComponent("lib", isDirectory: true))
+                let mockProvider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.0), wavDuration: 0.06)
+                let engine = TTSEngine(
+                    config: AppConfig.defaults(language: .en),
+                    provider: mockProvider,
+                    tempRoot: dir.appendingPathComponent("tts_tmp", isDirectory: true),
+                    persistConfig: false
+                )
+                defer { engine.shutdown() }
+
+                let session = ReadingSession(engine: engine, library: store)
+                let loaded = try DocumentLoader.loadFile(at: fixtures.zipEPUB)
+                session.open(loaded, autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 1)
+
+                // Bookmark while open, then immediately delete original EPUB file
+                session.toggleBookmark()
+                try expect(session.isBookmarked)
+                try FileManager.default.removeItem(at: fixtures.zipEPUB)
+                try expect(!FileManager.default.fileExists(atPath: fixtures.zipEPUB.path))
+
+                // Advancing to Chapter 2 inside the SAME live session must succeed via the managed copy
+                session.nextChapter(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 2)
+                try expect(session.currentDocument?.segments.isEmpty == false)
+            }
+        }
+
+        await runner.run("DocumentLoader detects Trash paths & unreadable files with localized messages") {
+            try await withTempDir("readpop-trash") { dir in
+                let fakeTrash = dir.appendingPathComponent(".Trash", isDirectory: true)
+                try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+                let trashedFile = fakeTrash.appendingPathComponent("deleted.epub")
+                try Data("placeholder".utf8).write(to: trashedFile)
+
+                try expect(DocumentLoader.isInTrash(trashedFile))
+                var caughtTrash = false
+                do {
+                    _ = try DocumentLoader.loadFile(at: trashedFile)
+                } catch DocumentLoadError.fileInTrash(let name) {
+                    caughtTrash = (name == "deleted.epub")
+                }
+                try expect(caughtTrash, "Expected DocumentLoadError.fileInTrash")
+
+                // Unreadable file (chmod 000) maps to permissionDenied
+                let lockedFile = dir.appendingPathComponent("locked.txt")
+                try Data("secret".utf8).write(to: lockedFile)
+                try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedFile.path)
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lockedFile.path) }
+                if !FileManager.default.isReadableFile(atPath: lockedFile.path) {
+                    var caughtPerm = false
+                    do {
+                        _ = try DocumentLoader.loadFile(at: lockedFile)
+                    } catch DocumentLoadError.permissionDenied(let name) {
+                        caughtPerm = (name == "locked.txt")
+                    }
+                    try expect(caughtPerm, "Expected DocumentLoadError.permissionDenied")
+                }
+            }
+        }
+
         await runner.run("L10n Library & Chapter strings are non-empty across all 8 languages") {
+            let sampleErrors: [DocumentLoadError] = [
+                .fileInTrash("book.epub"),
+                .permissionDenied("book.epub"),
+                .fileNotFound("book.epub"),
+                .fileTooLarge("huge.txt", 100),
+                .binaryFileNotSupported("bin.dat"),
+                .emptyDocument("empty.txt"),
+                .unsupportedFileType("photo.png"),
+            ]
             for lang in AppLanguage.allCases {
                 let s = L10n(language: lang)
                 let values = [
@@ -2307,11 +2380,12 @@ enum ReadPopUnitTests {
                     s.menuContinueReading, s.menuRemoveFromLibrary,
                     s.tocTooltip, s.tocSearchPlaceholder, s.chapterNumber(3), s.prevChapterTooltip, s.nextChapterTooltip,
                     s.libraryItemCount(1), s.libraryItemCount(3),
+                    s.errorManagedCopyFailed,
                     s.justNow,
                     s.relativeTime(from: Date().addingTimeInterval(-300)),
                     s.relativeTime(from: Date().addingTimeInterval(-7200)),
                     s.relativeTime(from: Date().addingTimeInterval(-172800)),
-                ]
+                ] + sampleErrors.map { s.localizedLoadError($0) }
                 for v in values {
                     try expect(!v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty Library L10n string for \(lang.rawValue)")
                 }

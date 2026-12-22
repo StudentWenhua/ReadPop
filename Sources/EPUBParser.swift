@@ -42,6 +42,29 @@ struct EPUBBook: Sendable {
     let startChapterIndex: Int?
     let container: any EPUBContainer
     let opfPath: String
+
+    /// Rebinds this book's lazy container to another identical copy on disk (e.g. ReadPop's managed Library copy)
+    /// without re-parsing OPF/TOC metadata or interrupting playback.
+    func rebound(to url: URL) throws -> EPUBBook {
+        var isDir: ObjCBool = false
+        let resolved = url.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) else {
+            throw ZipError.unreadableFile(resolved.path)
+        }
+        let newContainer: any EPUBContainer = isDir.boolValue
+            ? try DirectoryEPUBContainer(directoryURL: resolved)
+            : try ZipArchive(fileURL: resolved)
+        return EPUBBook(
+            title: title,
+            author: author,
+            language: language,
+            spine: spine,
+            toc: toc,
+            startChapterIndex: startChapterIndex,
+            container: newContainer,
+            opfPath: opfPath
+        )
+    }
 }
 
 enum EPUBParser {
