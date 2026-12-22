@@ -241,9 +241,9 @@ private final class ReaderTextView: NSTextView {
                     drawPill(
                         for: hoverRange,
                         color: hoverColor,
-                        hPad: 5.5,
-                        cornerRadius: 6.0,
-                        skipBlankLines: false,
+                        hPad: 3.5,
+                        cornerRadius: 5.0,
+                        trimTrailingSpaces: true,
                         layoutManager: layoutManager,
                         textContainer: textContainer
                     )
@@ -255,9 +255,9 @@ private final class ReaderTextView: NSTextView {
                 drawPill(
                     for: activeRange,
                     color: activeColor,
-                    hPad: 5.5,
-                    cornerRadius: 6.0,
-                    skipBlankLines: false,
+                    hPad: 3.5,
+                    cornerRadius: 5.0,
+                    trimTrailingSpaces: true,
                     layoutManager: layoutManager,
                     textContainer: textContainer
                 )
@@ -279,7 +279,7 @@ private final class ReaderTextView: NSTextView {
                         color: selectionColor,
                         hPad: 1.5,
                         cornerRadius: 4.0,
-                        skipBlankLines: true,
+                        trimTrailingSpaces: false,
                         layoutManager: layoutManager,
                         textContainer: textContainer
                     )
@@ -297,7 +297,7 @@ private final class ReaderTextView: NSTextView {
         color: NSColor,
         hPad: CGFloat,
         cornerRadius: CGFloat,
-        skipBlankLines: Bool,
+        trimTrailingSpaces: Bool,
         layoutManager: NSLayoutManager,
         textContainer: NSTextContainer
     ) {
@@ -320,11 +320,13 @@ private final class ReaderTextView: NSTextView {
             var segLineGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
             guard segLineGlyphs.length > 0 else { return }
 
-            if skipBlankLines, let nsText {
+            if let nsText {
                 var lineChars = layoutManager.characterRange(forGlyphRange: segLineGlyphs, actualGlyphRange: nil)
                 while lineChars.length > 0 {
                     let last = nsText.character(at: NSMaxRange(lineChars) - 1)
-                    if last == 10 || last == 13 {
+                    let isNewline = (last == 10 || last == 13)
+                    let isSpace = (last == 32 || last == 9)
+                    if isNewline || (trimTrailingSpaces && isSpace) {
                         lineChars.length -= 1
                     } else {
                         break

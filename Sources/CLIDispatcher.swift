@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import MachO
 
-let readPopVersion = "0.2.8"
+let readPopVersion = "0.2.9"
 
 struct CLIDispatchPaths: Sendable {
     let pidFile: URL
