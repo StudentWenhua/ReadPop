@@ -2297,7 +2297,7 @@ enum ReadPopUnitTests {
             try expectEqual(model.chapters[0].baseUTF16Offset, 0)
         }
 
-        await runner.runOnMain("ReadingSession rebinds live session to managed copy on bookmark so deleting original never breaks chapter loads") {
+        await runner.runOnMain("ReadingSession rebinds live session to managed copy & supports seamless un-bookmark / re-bookmark after original deletion") {
             try await withTempDir("readpop-rebind") { dir in
                 let fixtures = try buildTestEPUBFixtures(in: dir)
                 let store = LibraryStore(baseDirectory: dir.appendingPathComponent("lib", isDirectory: true))
@@ -2308,23 +2308,47 @@ enum ReadPopUnitTests {
                     tempRoot: dir.appendingPathComponent("tts_tmp", isDirectory: true),
                     persistConfig: false
                 )
-                defer { engine.shutdown() }
-
                 let session = ReadingSession(engine: engine, library: store)
+                defer {
+                    session.shutdown()
+                    engine.shutdown()
+                }
+
                 let loaded = try DocumentLoader.loadFile(at: fixtures.zipEPUB)
+                let originalPath = fixtures.zipEPUB
                 session.open(loaded, autoPlay: false)
                 try expectEqual(session.currentChapterIndex, 1)
 
-                // Bookmark while open, then immediately delete original EPUB file
+                // 1. Bookmark while open, then immediately delete original EPUB file
                 session.toggleBookmark()
                 try expect(session.isBookmarked)
-                try FileManager.default.removeItem(at: fixtures.zipEPUB)
-                try expect(!FileManager.default.fileExists(atPath: fixtures.zipEPUB.path))
+                try FileManager.default.removeItem(at: originalPath)
+                try expect(!FileManager.default.fileExists(atPath: originalPath.path))
 
-                // Advancing to Chapter 2 inside the SAME live session must succeed via the managed copy
+                // 2. Advancing to Chapter 2 inside the SAME live session succeeds via the managed copy
                 session.nextChapter(autoPlay: false)
                 try expectEqual(session.currentChapterIndex, 2)
                 try expect(session.currentDocument?.segments.isEmpty == false)
+
+                // 3. Un-bookmarking while open detaches cleanly: can still navigate chapters AND re-bookmark back!
+                session.toggleBookmark()
+                try expect(!session.isBookmarked)
+                try expect(store.items.isEmpty)
+                session.previousChapter(autoPlay: false)
+                try expectEqual(session.currentChapterIndex, 1)
+
+                // Re-bookmark immediately after accidental un-bookmark restores full managed copy
+                session.toggleBookmark()
+                try expect(session.isBookmarked)
+                try expectEqual(store.items.count, 1)
+                let savedItem = try expectNotNil(store.items.first)
+                let resolvedManaged = try expectNotNil(store.resolveReadableFileURL(for: savedItem))
+                try expect(FileManager.default.fileExists(atPath: resolvedManaged.path))
+
+                // 4. Replacing a different file at the same original path must NOT match old Library item by path
+                try Data("Brand new unrelated plain text at same path.".utf8).write(to: originalPath)
+                let differentHash = TextSegmenter.sha256Hex("Brand new unrelated plain text at same path.")
+                try expectNil(store.findItem(fileURL: originalPath, contentHash: differentHash))
             }
         }
 
@@ -2380,6 +2404,10 @@ enum ReadPopUnitTests {
                     s.menuContinueReading, s.menuRemoveFromLibrary,
                     s.tocTooltip, s.tocSearchPlaceholder, s.chapterNumber(3), s.prevChapterTooltip, s.nextChapterTooltip,
                     s.libraryItemCount(1), s.libraryItemCount(3),
+                    s.confirmRemoveLibraryTitle("Sample Book"),
+                    s.confirmRemoveLibraryMessage,
+                    s.confirmRemoveButton,
+                    s.cancelButton,
                     s.errorManagedCopyFailed,
                     s.justNow,
                     s.relativeTime(from: Date().addingTimeInterval(-300)),

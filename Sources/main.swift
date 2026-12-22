@@ -281,7 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cleanupAndShutdown() {
         cancelDeferredLibrary()
-        session?.flushProgressNow()
+        session?.shutdown()
         engine?.shutdown()
         if let content = try? String(contentsOf: Self.pidFile, encoding: .utf8),
            content.trimmingCharacters(in: .whitespacesAndNewlines) == "\(ProcessInfo.processInfo.processIdentifier)" {

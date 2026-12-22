@@ -18,6 +18,9 @@ final class ReadingSession {
     private var preParseTask: Task<Void, Never>?
     private var progressSaveTask: Task<Void, Never>?
     private var isAdvancingChapter = false
+    /// Session-scoped detached temp file created when un-bookmarking an active file-backed document,
+    /// allowing seamless continued reading & instant re-bookmarking until switching documents or quitting.
+    private var detachedFileURL: URL?
 
     init(engine: TTSEngine, library: LibraryStore) {
         self.engine = engine
@@ -138,12 +141,14 @@ final class ReadingSession {
         preParseTask = nil
         chapterCache.removeAll()
         documentGeneration &+= 1
+        cleanupDetachedFile(preserving: newLoaded.fileURL)
 
         let existing = library.findItem(fileURL: newLoaded.fileURL, contentHash: newLoaded.contentHash)
-        // If this document is already saved in the Library with a managed copy, bind immediately
-        // to ReadPop's internal copy so deleting or moving the original file mid-read never breaks playback.
+        // If this exact content is already saved in the Library with a managed copy, bind immediately
+        // to ReadPop's internal copy so it is completely decoupled from external files.
         var effectiveLoaded = newLoaded
         if let existing,
+           existing.contentHash == newLoaded.contentHash,
            existing.kind != .snippet,
            let managedURL = library.managedFileURL(for: existing),
            FileManager.default.fileExists(atPath: managedURL.path) {
@@ -467,14 +472,15 @@ final class ReadingSession {
         if let existingID = activeLibraryItemID, let existingItem = library.item(withID: existingID) {
             progressSaveTask?.cancel()
             progressSaveTask = nil
-            // If currently reading from the managed copy and the original file still exists,
-            // switch the active session back to the original file before deleting the managed copy.
+            // Detach the managed copy to a session-scoped temp file before removing from Library,
+            // so the active Reader window keeps working seamlessly and accidental un-bookmarks
+            // can be re-saved immediately without ever depending on external original files.
             if let currentLoaded = loaded,
                existingItem.kind != .snippet,
-               let origPath = existingItem.originalFilePath,
-               FileManager.default.fileExists(atPath: origPath),
-               FileManager.default.isReadableFile(atPath: origPath) {
-                self.loaded = currentLoaded.rebound(toFileURL: URL(fileURLWithPath: origPath))
+               let detached = library.detachManagedFileToTemp(for: existingItem) {
+                cleanupDetachedFile(preserving: detached)
+                detachedFileURL = detached
+                self.loaded = currentLoaded.rebound(toFileURL: detached)
             }
             library.removeItem(id: existingID)
             activeLibraryItemID = nil
@@ -511,9 +517,9 @@ final class ReadingSession {
                 onError?(L10n(language: engine.config.resolvedLanguage).errorManagedCopyFailed)
                 return
             }
-            // Immediately switch the active session to ReadPop's internal managed copy so deleting
-            // the user's original file right after bookmarking never breaks subsequent chapter loads.
+            // Immediately switch the active session to ReadPop's internal managed copy and drop any detached temp file.
             self.loaded = loaded.rebound(toFileURL: managedURL)
+            cleanupDetachedFile()
         }
 
         activeLibraryItemID = saved.id
@@ -524,6 +530,22 @@ final class ReadingSession {
         progressSaveTask?.cancel()
         progressSaveTask = nil
         persistProgressIfBookmarked()
+    }
+
+    func shutdown() {
+        flushProgressNow()
+        preParseTask?.cancel()
+        preParseTask = nil
+        cleanupDetachedFile()
+    }
+
+    private func cleanupDetachedFile(preserving keepURL: URL? = nil) {
+        guard let url = detachedFileURL else { return }
+        if let keepURL, keepURL.standardizedFileURL.path == url.standardizedFileURL.path {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+        detachedFileURL = nil
     }
 
     // MARK: - Internal Chapter Loading & Engine State

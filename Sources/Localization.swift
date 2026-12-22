@@ -839,6 +839,58 @@ struct L10n: Sendable {
         }
     }
 
+    func confirmRemoveLibraryTitle(_ title: String) -> String {
+        switch language {
+        case .en: return "Remove \"\(title)\" from Library?"
+        case .zhHans: return "从资料库移除「\(title)」？"
+        case .zhHant: return "從資料庫移除「\(title)」？"
+        case .ja: return "「\(title)」をライブラリから削除しますか？"
+        case .ko: return "\"\(title)\" 항목을 라이브러리에서 삭제할까요?"
+        case .es: return "¿Eliminar \"\(title)\" de la biblioteca?"
+        case .fr: return "Retirer « \(title) » de la bibliothèque ?"
+        case .de: return "„\(title)“ aus der Bibliothek entfernen?"
+        }
+    }
+
+    var confirmRemoveLibraryMessage: String {
+        switch language {
+        case .en: return "Its saved copy and reading progress in ReadPop will be permanently deleted."
+        case .zhHans: return "ReadPop 中保存的副本和阅读进度将被永久移除。"
+        case .zhHant: return "ReadPop 中儲存的副本與閱讀進度將被永久移除。"
+        case .ja: return "ReadPop に保存されたコピーと読書位置が完全に削除されます。"
+        case .ko: return "ReadPop에 저장된 사본과 읽기 위치가 영구적으로 삭제됩니다."
+        case .es: return "La copia guardada y el progreso de lectura en ReadPop se eliminarán de forma permanente."
+        case .fr: return "La copie enregistrée et la progression dans ReadPop seront définitivement supprimées."
+        case .de: return "Die gespeicherte Kopie und der Lesefortschritt in ReadPop werden dauerhaft gelöscht."
+        }
+    }
+
+    var confirmRemoveButton: String {
+        switch language {
+        case .en: return "Remove"
+        case .zhHans: return "移除"
+        case .zhHant: return "移除"
+        case .ja: return "削除"
+        case .ko: return "삭제"
+        case .es: return "Eliminar"
+        case .fr: return "Retirer"
+        case .de: return "Entfernen"
+        }
+    }
+
+    var cancelButton: String {
+        switch language {
+        case .en: return "Cancel"
+        case .zhHans: return "取消"
+        case .zhHant: return "取消"
+        case .ja: return "キャンセル"
+        case .ko: return "취소"
+        case .es: return "Cancelar"
+        case .fr: return "Annuler"
+        case .de: return "Abbrechen"
+        }
+    }
+
     var errorManagedCopyFailed: String {
         switch language {
         case .en: return "Could not save a local copy to the Library. Check disk space or file permissions."

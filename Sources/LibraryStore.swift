@@ -132,13 +132,9 @@ final class LibraryStore {
         if let matchByHash = items.first(where: { $0.contentHash == contentHash }) {
             return matchByHash
         }
-        if let targetPath = fileURL?.standardizedFileURL.path {
-            if let byStored = items.first(where: { managedFileURL(for: $0)?.path == targetPath }) {
-                return byStored
-            }
-            if let byOriginal = items.first(where: { $0.originalFilePath == targetPath }) {
-                return byOriginal
-            }
+        if let targetPath = fileURL?.standardizedFileURL.path,
+           let byStored = items.first(where: { managedFileURL(for: $0)?.path == targetPath }) {
+            return byStored
         }
         return nil
     }
@@ -165,10 +161,37 @@ final class LibraryStore {
         if let managed = managedFileURL(for: item), FileManager.default.fileExists(atPath: managed.path) {
             return managed
         }
-        if let orig = item.originalFilePath, FileManager.default.fileExists(atPath: orig) {
-            return URL(fileURLWithPath: orig).standardizedFileURL
-        }
         return nil
+    }
+
+    /// Moves a Library item's internal managed file out into a private session-scoped temporary location
+    /// so an open Reader window can keep reading (and even re-bookmark on accidental click) after removal,
+    /// without ever depending on external original files.
+    func detachManagedFileToTemp(for item: LibraryItem) -> URL? {
+        guard item.kind != .snippet,
+              let managed = managedFileURL(for: item),
+              FileManager.default.fileExists(atPath: managed.path) else {
+            return nil
+        }
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ReadPopDetached", isDirectory: true)
+        try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let ext = managed.pathExtension
+        let name = ext.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(ext)"
+        let dest = tempDir.appendingPathComponent(name)
+        try? fm.removeItem(at: dest)
+        do {
+            try fm.moveItem(at: managed, to: dest)
+            return dest.standardizedFileURL
+        } catch {
+            do {
+                try fm.copyItem(at: managed, to: dest)
+                return dest.standardizedFileURL
+            } catch {
+                try? fm.removeItem(at: dest)
+                return nil
+            }
+        }
     }
 
     func loadSnippetText(for item: LibraryItem) -> String? {

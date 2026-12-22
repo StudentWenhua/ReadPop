@@ -1223,6 +1223,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         }
         libraryView.onRemoveItem = { [weak self] item in
             guard let self else { return }
+            guard self.confirmLibraryRemoval(for: item) else { return }
             if self.session.activeLibraryItemID == item.id {
                 self.session.toggleBookmark()
             } else {
@@ -1680,6 +1681,20 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         bookmarkButton.setSymbol(saved ? "bookmark.fill" : "bookmark", pointSize: 12, weight: .medium)
         bookmarkButton.activeTint = saved ? .controlAccentColor : nil
         bookmarkButton.toolTip = saved ? l10n.savedInLibraryTooltip : l10n.saveToLibraryTooltip
+    }
+
+    private func confirmLibraryRemoval(for item: LibraryItem) -> Bool {
+        let strings = l10n
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = strings.confirmRemoveLibraryTitle(item.title)
+        alert.informativeText = strings.confirmRemoveLibraryMessage
+        let removeBtn = alert.addButton(withTitle: strings.confirmRemoveButton)
+        removeBtn.hasDestructiveAction = true
+        let cancelBtn = alert.addButton(withTitle: strings.cancelButton)
+        cancelBtn.keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func presentAlert(_ message: String) {
