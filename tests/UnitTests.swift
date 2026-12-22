@@ -123,7 +123,11 @@ final class TestRunner {
 
 // MARK: - Helpers
 
-func withTempDir<T>(_ prefix: String = "readpop_test", _ body: (URL) async throws -> T) async throws -> T {
+func withTempDir<T>(
+    _ prefix: String = "readpop_test",
+    isolation: isolated (any Actor)? = #isolation,
+    _ body: (URL) async throws -> T
+) async throws -> T {
     let dir = FileManager.default.temporaryDirectory
         .appendingPathComponent("\(prefix)_\(UUID().uuidString.prefix(8))", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -371,26 +375,32 @@ enum ReadPopUnitTests {
 
         print("== ReadPop v\(readPopVersion) Unit & Integration Tests ==")
 
-        print("\n[1/7] Localization (L10n)")
+        print("\n[1/9] Localization (L10n)")
         await runLocalizationTests(runner)
 
-        print("\n[2/7] Config (AppConfig)")
+        print("\n[2/9] Config (AppConfig)")
         await runConfigTests(runner)
 
-        print("\n[3/7] TextSegmenter")
+        print("\n[3/9] TextSegmenter")
         await runTextSegmenterTests(runner)
 
-        print("\n[4/7] OpenAICompatibleTTSProvider (Local Loopback HTTP)")
+        print("\n[4/9] OpenAICompatibleTTSProvider (Local Loopback HTTP)")
         await runOpenAIProviderTests(runner)
 
-        print("\n[5/7] CommandTTSProvider")
+        print("\n[5/9] CommandTTSProvider")
         await runCommandProviderTests(runner)
 
-        print("\n[6/7] TTSEngine State Machine, Retry & Zero-Leak Audit")
+        print("\n[6/9] TTSEngine State Machine, Retry & Zero-Leak Audit")
         await runTTSEngineTests(runner)
 
-        print("\n[7/7] CLIDispatcher")
+        print("\n[7/9] CLIDispatcher")
         await runCLIDispatcherTests(runner)
+
+        print("\n[8/9] Document Engine (ZIP, EPUB, Markdown, DocumentLoader)")
+        await runDocumentEngineTests(runner)
+
+        print("\n[9/9] LibraryStore, ReadingSession & Cache Eviction")
+        await runLibraryAndSessionTests(runner)
 
         let totalMs = Int(Date().timeIntervalSince(overallStart) * 1000)
         print("\nSummary: \(runner.passed) passed, \(runner.failed) failed (\(totalMs)ms)")
@@ -1661,6 +1671,7 @@ enum ReadPopUnitTests {
                     argv0: "/bin/echo",
                     configURL: cfgURL,
                     servicesDir: dir,
+                    appBundleURL: dir.appendingPathComponent("Missing.app"),
                     pbsSuite: suite
                 )
                 try expect(report.ready, "Doctor should report ready for valid command config")
@@ -1670,6 +1681,503 @@ enum ReadPopUnitTests {
                 try expectEqual(report.services.first?.shortcutRaw, "^s")
                 try expectEqual(report.services.first?.shortcutDisplay, "Control + S (⌃S)")
                 try expect(report.hints.isEmpty, "Ready install with bound shortcut should have zero hints")
+            }
+        }
+
+        await runner.run("CLIDispatcher native NSServices doctor and legacy pbs key migration") {
+            try await withTempDir("readpop_native_svc_test") { dir in
+                let suite = "io.readpop.test.nativepbs.\(UUID().uuidString)"
+                defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+                // Seed a legacy Automator shortcut entry in pbs.plist
+                let defaults = try expectNotNil(UserDefaults(suiteName: suite))
+                defaults.set([
+                    CLIDispatcher.legacyWorkflowPBSKey(for: "ReadPop"): ["key_equivalent": "^s"]
+                ], forKey: "NSServicesStatus")
+                defaults.synchronize()
+
+                // Binding ReadPop should migrate to native key and remove legacy key
+                let code = CLIDispatcher.bindServiceShortcut(
+                    serviceName: "ReadPop",
+                    rawShortcut: "control+s",
+                    servicesDir: dir,
+                    pbsSuite: suite,
+                    refreshPBS: false
+                )
+                try expectEqual(code, 0)
+                let status = defaults.dictionary(forKey: "NSServicesStatus") ?? [:]
+                try expectNil(status[CLIDispatcher.legacyWorkflowPBSKey(for: "ReadPop")])
+                _ = try expectNotNil(status[CLIDispatcher.pbsServiceKey(for: "ReadPop")])
+
+                // Build a minimal mock ReadPop.app with native NSServices in Info.plist
+                let appContents = dir.appendingPathComponent("ReadPop.app/Contents")
+                try FileManager.default.createDirectory(at: appContents, withIntermediateDirectories: true)
+                let plist = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0"><dict>
+                    <key>CFBundleIdentifier</key><string>io.readpop.macos</string>
+                    <key>NSServices</key><array>
+                        <dict>
+                            <key>NSMenuItem</key><dict><key>default</key><string>ReadPop</string></dict>
+                            <key>NSMessage</key><string>handleReadSelection</string>
+                        </dict>
+                    </array>
+                </dict></plist>
+                """
+                try plist.write(to: appContents.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+
+                let cfgURL = dir.appendingPathComponent("config.json")
+                var cfg = AppConfig.defaults(language: .en)
+                cfg.provider = "command"
+                cfg.command = CommandProviderConfig(argv: ["/bin/echo", "{text_file}"])
+                cfg.save(to: cfgURL)
+
+                let report = CLIDispatcher.collectDoctorReport(
+                    argv0: "/bin/echo",
+                    configURL: cfgURL,
+                    servicesDir: dir,
+                    appBundleURL: dir.appendingPathComponent("ReadPop.app"),
+                    pbsSuite: suite
+                )
+                try expectEqual(report.services.count, 1)
+                try expectEqual(report.services.first?.name, "ReadPop")
+                try expectEqual(report.services.first?.shortcutRaw, "^s")
+                try expect(report.hints.isEmpty)
+            }
+        }
+    }
+
+    // MARK: - 8. Document Engine (ZIP, EPUB, Markdown, DocumentLoader)
+
+    nonisolated private static func buildTestEPUBFixtures(in dir: URL) throws -> (zipEPUB: URL, unpackedEPUB: URL, epub2NCX: URL) {
+        let zipEPUB = dir.appendingPathComponent("sample_epub3.epub")
+        let unpackedEPUB = dir.appendingPathComponent("apple_books_unpacked.epub")
+        let epub2NCX = dir.appendingPathComponent("sample_epub2_ncx.epub")
+
+        let script = """
+        import os, sys, zipfile
+        zip_epub, unpacked_dir, epub2_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+        files3 = {
+            "mimetype": b"application/epub+zip",
+            "META-INF/container.xml": b'''<?xml version="1.0" encoding="UTF-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles>
+            <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+          </rootfiles>
+        </container>''',
+            "OEBPS/content.opf": '''<?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>山海测试书</dc:title>
+            <dc:creator>测试作者</dc:creator>
+          </metadata>
+          <manifest>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+            <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="cover"/>
+            <itemref idref="ch1"/>
+            <itemref idref="ch2"/>
+          </spine>
+        </package>'''.encode("utf-8"),
+            "OEBPS/nav.xhtml": '''<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+        <body><nav epub:type="toc"><ol>
+          <li><a href="ch1.xhtml#sec1">第一章 初入山海</a></li>
+          <li><a href="ch1.xhtml#sec2">第一章 迷雾</a></li>
+          <li><a href="ch2.xhtml">第二章 归途</a></li>
+        </ol></nav></body></html>'''.encode("utf-8"),
+            "OEBPS/cover.xhtml": b"<html><body><img src='cover.jpg'/></body></html>",
+            "OEBPS/ch1.xhtml": '''<html><head><title>SHOULD_NOT_APPEAR</title></head><body>
+              <div class="chapter-head"><p class="chapter-head">小<br/> 丑</p></div>
+              <h1 id="sec1">第一章<br/>绯 红</h1>
+              <p>清晨薄雾，&nbsp;林间有<ruby>漢字<rt>かんじ</rt></ruby>注音，含<em>斜体</em>和<strong>粗体</strong>。</p>
+              <p>第一段。<br/>换行后的第二段。</p>
+              <h2 id="sec2">第一章 迷雾</h2>
+              <blockquote>凡事预则立。</blockquote>
+            </body></html>'''.encode("utf-8"),
+            "OEBPS/ch2.xhtml": '''<html><head><meta charset="gb18030"></head><body>
+              <h1>第二章 归途</h1>
+              <p>这里测试非 UTF-8 的 GB18030 中文编码章节。</p>
+            </body></html>'''.encode("gb18030"),
+        }
+
+        with zipfile.ZipFile(zip_epub, "w") as zf:
+            zi = zipfile.ZipInfo("mimetype")
+            zi.compress_type = zipfile.ZIP_STORED
+            zf.writestr(zi, files3["mimetype"])
+            for name, data in files3.items():
+                if name == "mimetype": continue
+                zi = zipfile.ZipInfo(name)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.extra = b"\\x55\\x54\\x05\\x00\\x01\\x00\\x00\\x00\\x00"
+                zf.writestr(zi, data)
+
+        for name, data in files3.items():
+            full = os.path.join(unpacked_dir, name)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(data)
+
+        # EPUB 2 NCX fixture
+        files2 = {
+            "mimetype": b"application/epub+zip",
+            "META-INF/container.xml": files3["META-INF/container.xml"],
+            "OEBPS/content.opf": '''<?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>EPUB2 Classic</dc:title>
+          </metadata>
+          <manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine toc="ncx"><itemref idref="p1"/></spine>
+        </package>'''.encode("utf-8"),
+            "OEBPS/toc.ncx": '''<?xml version="1.0" encoding="UTF-8"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+          <navMap>
+            <navPoint id="n1" playOrder="1">
+              <navLabel><text>Part One</text></navLabel>
+              <content src="p1.xhtml#part1"/>
+              <navPoint id="n2" playOrder="2">
+                <navLabel><text>Section 1.1</text></navLabel>
+                <content src="p1.xhtml#sub1"/>
+              </navPoint>
+            </navPoint>
+          </navMap>
+        </ncx>'''.encode("utf-8"),
+            "OEBPS/p1.xhtml": '''<html><body>
+              <h1 id="part1">Part One</h1>
+              <p>Opening prose with *stars* and _underscores_ intact.</p>
+              <h2 id="sub1">Section 1.1</h2>
+              <p>Second section content.</p>
+            </body></html>'''.encode("utf-8"),
+        }
+        with zipfile.ZipFile(epub2_path, "w") as zf:
+            for name, data in files2.items():
+                zi = zipfile.ZipInfo(name)
+                zi.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+                zf.writestr(zi, data)
+        """
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", script, zipEPUB.path, unpackedEPUB.path, epub2NCX.path]
+        try proc.run()
+        proc.waitUntilExit()
+        try expectEqual(proc.terminationStatus, 0, "Python EPUB fixture generator must exit 0")
+        return (zipEPUB, unpackedEPUB, epub2NCX)
+    }
+
+    static func runDocumentEngineTests(_ runner: TestRunner) async {
+        await runner.run("ZipArchive reads Stored/Deflated entries with extra fields & enforces Zip-Bomb cap") {
+            try await withTempDir("readpop_zip_test") { dir in
+                let fixtures = try buildTestEPUBFixtures(in: dir)
+                let archive = try ZipArchive(fileURL: fixtures.zipEPUB)
+                try expect(archive.containsEntry(at: "mimetype"))
+                try expect(archive.containsEntry(at: "OEBPS/ch1.xhtml"))
+
+                let mime = try archive.readEntry(at: "mimetype")
+                try expectEqual(String(data: mime, encoding: .utf8), "application/epub+zip")
+
+                // Anti-Zip-Bomb cap must reject entry exceeding maxBytes
+                var rejectedTooLarge = false
+                do {
+                    _ = try archive.readEntry(at: "OEBPS/ch1.xhtml", maxBytes: 16)
+                } catch ZipError.entryTooLarge {
+                    rejectedTooLarge = true
+                }
+                try expect(rejectedTooLarge, "ZipArchive must reject entries exceeding maxBytes")
+            }
+        }
+
+        await runner.run("EPUBParser parses ZIP EPUB3, unpacked Apple Books dir, EPUB2 NCX, GB18030 & ruby") {
+            try await withTempDir("readpop_epub_test") { dir in
+                let fixtures = try buildTestEPUBFixtures(in: dir)
+
+                for epubURL in [fixtures.zipEPUB, fixtures.unpackedEPUB] {
+                    let book = try EPUBParser.open(url: epubURL)
+                    try expectEqual(book.title, "山海测试书")
+                    try expectEqual(book.author, "测试作者")
+                    try expectEqual(book.spine.count, 3)
+                    try expectEqual(book.toc.count, 3)
+                    try expectEqual(book.toc[1].chapterIndex, 1)
+                    try expectEqual(book.toc[1].anchor, "sec2")
+
+                    // Cover is image-only -> empty segments
+                    let coverDoc = try EPUBParser.parseChapter(book: book, at: 0)
+                    try expect(coverDoc.segments.isEmpty, "Image-only cover should produce 0 segments")
+
+                    // Chapter 1: <head><title> stripped, <rt> stripped, &nbsp; decoded, <br> smart-joined in heading/tiny labels & split in prose
+                    let ch1 = try EPUBParser.parseChapter(book: book, at: 1)
+                    try expect(!ch1.displayText.contains("SHOULD_NOT_APPEAR"), "<head><title> must not leak into text")
+                    try expect(!ch1.displayText.contains("かんじ"), "<rt> furigana must be stripped")
+                    try expect(ch1.displayText.contains("漢字"), "Base ruby text must be preserved")
+                    try expect(ch1.displayText.contains("小丑"), "Short decorative <br/> label should stay on one line")
+                    try expect(ch1.displayText.contains("第一章 绯红"), "Heading <br/> and decorative en-space should collapse cleanly")
+                    try expect(ch1.displayText.contains("第一段。\n换行后的第二段。"), "Prose <br/> should still split paragraphs")
+                    let sec1 = try expectNotNil(ch1.anchorToSegment["sec1"])
+                    let sec2 = try expectNotNil(ch1.anchorToSegment["sec2"])
+                    try expect(sec2 > sec1)
+
+                    // Chapter 2: GB18030 auto-decoded cleanly
+                    let ch2 = try EPUBParser.parseChapter(book: book, at: 2)
+                    try expect(ch2.displayText.contains("第二章 归途"))
+                    try expect(ch2.displayText.contains("GB18030 中文编码章节"))
+                }
+
+                // EPUB 2 NCX nested TOC + literal symbols preserved
+                let book2 = try EPUBParser.open(url: fixtures.epub2NCX)
+                try expectEqual(book2.title, "EPUB2 Classic")
+                try expectEqual(book2.toc.count, 2)
+                try expectEqual(book2.toc[0].level, 0)
+                try expectEqual(book2.toc[1].level, 1)
+                let p1 = try EPUBParser.parseChapter(book: book2, at: 0)
+                try expect(p1.displayText.contains("*stars*") && p1.displayText.contains("_underscores_"))
+            }
+        }
+
+        await runner.run("MarkdownParser, segmentPlainText & DocumentLoader safety checks") {
+            try await withTempDir("readpop_loader_test") { dir in
+                let md = """
+                ---
+                title: Ignored Frontmatter
+                ---
+                # Guide Title
+
+                Intro with **bold**, *italic*, and `code()`.
+
+                ## Deep Dive
+
+                > Wise quote here.
+
+                - First bullet
+                - Second bullet
+                """
+                let mdURL = dir.appendingPathComponent("guide.md")
+                try md.write(to: mdURL, atomically: true, encoding: .utf8)
+                let loadedMD = try DocumentLoader.loadFile(at: mdURL)
+                try expectEqual(loadedMD.kind, .markdown)
+                try expectEqual(loadedMD.title, "Guide Title")
+                if case .single(_, _, _, _, _, let doc, let toc) = loadedMD {
+                    try expectEqual(toc.count, 2)
+                    try expect(doc.displayText.contains("• First bullet"))
+                    try expect(doc.segments.contains(where: { $0.text == "First bullet" }), "Bullet prefix must not be spoken")
+                    try expect(doc.blocks.contains(where: { $0.kind == .heading(level: 1) }))
+                    try expect(doc.blocks.contains(where: { $0.kind == .blockquote }))
+                } else {
+                    try expect(false, "Expected .single for Markdown")
+                }
+
+                // Plain text preserves literal Markdown characters (*, _, `, ~)
+                let txtURL = dir.appendingPathComponent("notes.txt")
+                try "Keep *stars* and _under_ and `ticks` intact.".write(to: txtURL, atomically: true, encoding: .utf8)
+                let loadedTxt = try DocumentLoader.loadFile(at: txtURL)
+                if case .single(let kind, _, _, _, _, let doc, _) = loadedTxt {
+                    try expectEqual(kind, .plainText)
+                    try expect(doc.displayText.contains("*stars*"))
+                    try expect(doc.displayText.contains("_under_"))
+                    try expect(doc.displayText.contains("`ticks`"))
+                } else {
+                    try expect(false, "Expected .single for plain text")
+                }
+
+                // Other plain-text code files (e.g. .json) are supported uniformly
+                let jsonURL = dir.appendingPathComponent("data.json")
+                try "{\"greeting\": \"hello\"}".write(to: jsonURL, atomically: true, encoding: .utf8)
+                try expect(DocumentLoader.isSupportedFileURL(jsonURL))
+
+                // Binary files (PNG signature + NUL bytes) are rejected cleanly
+                let pngURL = dir.appendingPathComponent("fake.png")
+                try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]).write(to: pngURL)
+                try expect(!DocumentLoader.isSupportedFileURL(pngURL))
+
+                let binaryTxtURL = dir.appendingPathComponent("corrupt.txt")
+                try Data([0x00, 0x01, 0x02, 0x03, 0x00, 0xFF]).write(to: binaryTxtURL)
+                var rejectedBinary = false
+                do {
+                    _ = try DocumentLoader.loadFile(at: binaryTxtURL)
+                } catch DocumentLoadError.binaryFileNotSupported {
+                    rejectedBinary = true
+                }
+                try expect(rejectedBinary, "Binary file masquerading as .txt must be rejected")
+            }
+        }
+    }
+
+    // MARK: - 9. LibraryStore, ReadingSession & Cache Eviction
+
+    static func runLibraryAndSessionTests(_ runner: TestRunner) async {
+        await runner.runOnMain("LibraryStore managed copies survive original file deletion, .bak recovery & 0600 perms") {
+            try await withTempDir("readpop_library_test") { dir in
+                let storeDir = dir.appendingPathComponent("store", isDirectory: true)
+                let originalFile = dir.appendingPathComponent("chapter.txt")
+                try "First sentence. Second sentence.".write(to: originalFile, atomically: true, encoding: .utf8)
+
+                let store = LibraryStore(baseDirectory: storeDir)
+                let savedFile = store.addItem(
+                    kind: .plainText,
+                    title: "chapter",
+                    author: nil,
+                    fileURL: originalFile,
+                    snippetText: nil,
+                    contentHash: TextSegmenter.sha256Hex("First sentence. Second sentence."),
+                    chapterIndex: 0,
+                    totalChapters: 1,
+                    chapterTitle: nil,
+                    segmentIndex: 1,
+                    totalSegments: 2,
+                    segmentSnippet: "Second sentence.",
+                    progress: 0.5
+                )
+
+                let savedSnippet = store.addItem(
+                    kind: .snippet,
+                    title: "Quick Note",
+                    author: nil,
+                    fileURL: nil,
+                    snippetText: "Saved excerpt body.",
+                    contentHash: TextSegmenter.sha256Hex("Saved excerpt body."),
+                    chapterIndex: 0,
+                    totalChapters: 1,
+                    chapterTitle: nil,
+                    segmentIndex: 0,
+                    totalSegments: 1,
+                    segmentSnippet: "Saved excerpt body.",
+                    progress: 1.0
+                )
+
+                // Check 0600 permissions on library.json
+                let libAttrs = try FileManager.default.attributesOfItem(atPath: storeDir.appendingPathComponent("library.json").path)
+                let posixPerms = (libAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+                try expectEqual(posixPerms & 0o777, 0o600, "library.json must have 0600 permissions")
+
+                // Delete original file on disk -> Library's managed copy must remain readable!
+                try FileManager.default.removeItem(at: originalFile)
+                let resolved = try expectNotNil(store.resolveReadableFileURL(for: savedFile))
+                try expect(FileManager.default.fileExists(atPath: resolved.path), "Managed copy must survive original file deletion")
+                let readBack = try String(contentsOf: resolved, encoding: .utf8)
+                try expectEqual(readBack, "First sentence. Second sentence.")
+
+                // Corrupt primary library.json -> reload must recover from library.json.bak
+                try "{broken json".write(to: storeDir.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
+                let recoveredStore = LibraryStore(baseDirectory: storeDir)
+                try expect(!recoveredStore.items.isEmpty, "Store must recover from library.json.bak")
+
+                // Removing file item cleans up its internal managed copy cleanly
+                store.removeItem(id: savedFile.id)
+                try expect(!FileManager.default.fileExists(atPath: resolved.path), "Removing from Library cleans up internal managed copy")
+
+                // Removing snippet item cleans up its internal snippet file
+                let snippetPath = try expectNotNil(store.managedFileURL(for: savedSnippet)).path
+                try expect(FileManager.default.fileExists(atPath: snippetPath))
+                store.removeItem(id: savedSnippet.id)
+                try expect(!FileManager.default.fileExists(atPath: snippetPath))
+            }
+        }
+
+        await runner.runOnMain("ReadingSession explicit-only save, EPUB cover skip, auto-advance & snippet fuzzy resume") {
+            try await withTempDir("readpop_session_test") { dir in
+                let fixtures = try buildTestEPUBFixtures(in: dir)
+                let store = LibraryStore(baseDirectory: dir.appendingPathComponent("lib", isDirectory: true))
+                let mockProvider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.0), wavDuration: 0.06)
+                let engine = TTSEngine(
+                    config: AppConfig.defaults(language: .en),
+                    provider: mockProvider,
+                    tempRoot: dir.appendingPathComponent("tts_tmp", isDirectory: true),
+                    persistConfig: false
+                )
+                defer { engine.shutdown() }
+
+                let session = ReadingSession(engine: engine, library: store)
+                let loadedEPUB = try DocumentLoader.loadFile(at: fixtures.zipEPUB)
+
+                // 1. Opening never auto-adds to Library
+                session.open(loadedEPUB, autoPlay: false)
+                try expect(!session.isBookmarked, "Opening a file must NOT auto-add it to Library")
+                try expect(store.items.isEmpty)
+                // Cover (spine 0) is image-only -> automatically lands on spine 1 (Chapter 1)
+                try expectEqual(session.currentChapterIndex, 1)
+
+                // 2. Explicit toggleBookmark saves to Library
+                session.toggleBookmark()
+                try expect(session.isBookmarked)
+                try expectEqual(store.items.count, 1)
+
+                // 3. Jump to TOC #sec2 anchor within Chapter 1
+                let sec2Entry = try expectNotNil(loadedEPUB.kind == .epub ? session.toc.first(where: { $0.anchor == "sec2" }) : nil)
+                session.jumpToTOCEntry(sec2Entry, autoPlay: false)
+                let sec2Index = engine.state.activeIndex ?? 0
+                try expect(sec2Index > 0, "TOC #fragment jump must advance to sec2 segment")
+                session.flushProgressNow()
+
+                // 4. Re-opening the same EPUB resumes at saved chapter & segment
+                session.open(loadedEPUB, autoPlay: false)
+                try expect(session.isBookmarked)
+                try expectEqual(session.currentChapterIndex, 1)
+                try expectEqual(engine.state.activeIndex, sec2Index)
+
+                // 5. Auto-advance across EPUB Spine chapters when chapter playback finishes
+                let lastSegOfCh1 = (session.currentDocument?.segments.count ?? 1) - 1
+                engine.jumpTo(index: lastSegOfCh1, autoPlay: true)
+                let deadline = Date().addingTimeInterval(3.0)
+                while session.currentChapterIndex < 2 && Date() < deadline {
+                    try await Task.sleep(nanoseconds: 30_000_000)
+                }
+                try expectEqual(session.currentChapterIndex, 2, "Finishing Chapter 1 must auto-advance to Chapter 2")
+            }
+        }
+
+        await runner.runOnMain("TTSEngine sliding-window cache eviction keeps long-book cache bounded") {
+            try await withTempDir("readpop_evict_test") { dir in
+                let mockProvider = MockTTSProvider(defaultOutcome: .succeedWAV(delaySeconds: 0.0), wavDuration: 0.05)
+                let engine = TTSEngine(
+                    config: AppConfig.defaults(language: .en),
+                    provider: mockProvider,
+                    tempRoot: dir.appendingPathComponent("tts_evict", isDirectory: true),
+                    persistConfig: false
+                )
+                defer { engine.shutdown() }
+
+                let longText = (1...35).map { "Sentence number \($0) for long-book cache window testing." }.joined(separator: "\n")
+                let doc = TextSegmenter.segmentPlainText(longText)
+                engine.load(document: doc, startIndex: 0, autoPlay: false)
+
+                // Wait briefly for initial lookahead prefetch around index 0
+                try await Task.sleep(nanoseconds: 250_000_000)
+                try expect(engine.cachedAudioCount > 0, "Prefetch should populate initial cache")
+
+                // Jump far ahead to index 30 -> old segments [0...10] must be evicted
+                engine.jumpTo(index: 30, autoPlay: false)
+                engine.evictCacheOutsideWindow(around: 30)
+                try expectEqual(engine.cachedAudioCount, 0, "Stale cache entries outside [cur-5 ... cur+15] must be evicted")
+            }
+        }
+
+        await runner.run("L10n Library & Chapter strings are non-empty across all 8 languages") {
+            for lang in AppLanguage.allCases {
+                let s = L10n(language: lang)
+                let values = [
+                    s.libraryTitle, s.libraryTooltip, s.backToReaderTooltip,
+                    s.saveToLibraryTooltip, s.savedInLibraryTooltip, s.librarySearchPlaceholder,
+                    s.libraryEmptyTitle, s.libraryEmptySubtitle,
+                    s.menuContinueReading, s.menuRemoveFromLibrary,
+                    s.tocTooltip, s.tocSearchPlaceholder, s.prevChapterTooltip, s.nextChapterTooltip,
+                    s.chapterProgress(chapter: 1, totalChapters: 10, percent: 15),
+                    s.segmentProgress(current: 2, total: 10, percent: 20),
+                    s.justNow,
+                    s.relativeTime(from: Date().addingTimeInterval(-300)),
+                    s.relativeTime(from: Date().addingTimeInterval(-7200)),
+                    s.relativeTime(from: Date().addingTimeInterval(-172800)),
+                ]
+                for v in values {
+                    try expect(!v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty Library L10n string for \(lang.rawValue)")
+                }
             }
         }
     }

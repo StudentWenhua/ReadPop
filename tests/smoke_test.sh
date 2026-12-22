@@ -18,16 +18,16 @@ if [[ ! -x "$LAUNCHER" ]]; then
     exit 1
 fi
 
-echo "[1/4] Checking native Swift CLI (--version & --help)..."
+echo "[1/5] Checking native Swift CLI (--version & --help)..."
 VERSION_OUT="$("$LAUNCHER" --version)"
-if [[ "$VERSION_OUT" != "ReadPop 0.2.9" ]]; then
-    echo "FAIL: expected 'ReadPop 0.2.9', got '$VERSION_OUT'" >&2
+if [[ "$VERSION_OUT" != "ReadPop 0.3.0" ]]; then
+    echo "FAIL: expected 'ReadPop 0.3.0', got '$VERSION_OUT'" >&2
     exit 1
 fi
 "$LAUNCHER" --help >/dev/null
 echo "      CLI verified: $VERSION_OUT"
 
-echo "[2/4] Launching ReadPop with sample Markdown..."
+echo "[2/5] Launching ReadPop with sample Markdown..."
 "$LAUNCHER" --stop >/dev/null 2>&1 || true
 printf '## ReadPop Smoke Test\n\nHighlight any paragraph on macOS and press Control + S. The native floating reader opens with optically centered sentence highlighting.\n\n中英混排同样顺滑，点击任意句子即可即时跳转。' | "$LAUNCHER" --bg
 
@@ -46,7 +46,7 @@ if [[ -z "$PID1" ]] || ! kill -0 "$PID1" 2>/dev/null; then
 fi
 echo "      Running PID=$PID1"
 
-echo "[3/4] Testing single-instance SIGUSR1 handoff..."
+echo "[3/5] Testing single-instance SIGUSR1 handoff..."
 printf 'Second selection payload to verify single-instance SIGUSR1 handoff keeps the same process.' | "$LAUNCHER" --bg
 sleep 0.8
 PID2="$(cat /tmp/readpop_app.pid 2>/dev/null || true)"
@@ -56,7 +56,20 @@ if [[ "$PID1" != "$PID2" ]] || ! kill -0 "$PID2" 2>/dev/null; then
 fi
 echo "      Handoff verified (PID=$PID2)"
 
-echo "[4/4] Testing graceful stop & cleanup..."
+echo "[4/5] Testing direct file handoff (Markdown file)..."
+SAMPLE_MD="$(mktemp "${TMP_BASE}/readpop_smoke_XXXXXX.md")"
+printf '# Smoke File\n\nOpening a local Markdown file directly through ReadPop.\n' > "$SAMPLE_MD"
+"$LAUNCHER" "$SAMPLE_MD"
+sleep 0.8
+PID3="$(cat /tmp/readpop_app.pid 2>/dev/null || true)"
+rm -f "$SAMPLE_MD"
+if [[ "$PID1" != "$PID3" ]] || ! kill -0 "$PID3" 2>/dev/null; then
+    echo "FAIL: expected same live PID ($PID1) after file handoff, got ($PID3)" >&2
+    exit 1
+fi
+echo "      File handoff verified (PID=$PID3)"
+
+echo "[5/5] Testing graceful stop & cleanup..."
 "$LAUNCHER" --stop
 sleep 0.6
 

@@ -1,4 +1,53 @@
+import CryptoKit
 import Foundation
+
+enum BlockKind: Equatable, Sendable {
+    case heading(level: Int)
+    case paragraph
+    case blockquote
+    case listItem(prefix: String)
+    case codeBlock
+}
+
+struct InlineStyleSpan: Equatable, Sendable {
+    enum Style: Equatable, Sendable {
+        case bold
+        case italic
+        case boldItalic
+        case code
+    }
+
+    /// UTF-16 NSRange within the block's text (or document's `displayText` once mapped into `DocumentBlock`).
+    let range: NSRange
+    let style: Style
+}
+
+struct StyledBlock: Equatable, Sendable {
+    let kind: BlockKind
+    let text: String
+    let inlineSpans: [InlineStyleSpan]
+    let anchors: [String]
+
+    init(
+        kind: BlockKind = .paragraph,
+        text: String,
+        inlineSpans: [InlineStyleSpan] = [],
+        anchors: [String] = []
+    ) {
+        self.kind = kind
+        self.text = text
+        self.inlineSpans = inlineSpans
+        self.anchors = anchors
+    }
+}
+
+struct DocumentBlock: Equatable, Sendable {
+    let kind: BlockKind
+    /// UTF-16 NSRange within `SegmentedDocument.displayText`.
+    let displayRange: NSRange
+    /// UTF-16 NSRanges mapped to `SegmentedDocument.displayText` coordinates.
+    let inlineSpans: [InlineStyleSpan]
+}
 
 struct TextSegment: Equatable, Sendable {
     let index: Int
@@ -10,21 +59,31 @@ struct TextSegment: Equatable, Sendable {
 
 struct SegmentedDocument: Equatable, Sendable {
     let rawHash: Int
+    let contentHash: String
     let displayText: String
     let segments: [TextSegment]
+    let blocks: [DocumentBlock]
+    let anchorToSegment: [String: Int]
     let wordCount: Int
     let characterCount: Int
 
     init(
-        rawHash: Int,
+        rawHash: Int? = nil,
+        contentHash: String? = nil,
         displayText: String,
         segments: [TextSegment],
+        blocks: [DocumentBlock] = [],
+        anchorToSegment: [String: Int] = [:],
         wordCount: Int? = nil,
         characterCount: Int? = nil
     ) {
-        self.rawHash = rawHash
+        let resolvedHash = contentHash ?? TextSegmenter.sha256Hex(displayText)
+        self.contentHash = resolvedHash
+        self.rawHash = rawHash ?? TextSegmenter.stableIntHash(fromHex: resolvedHash)
         self.displayText = displayText
         self.segments = segments
+        self.blocks = blocks
+        self.anchorToSegment = anchorToSegment
         self.wordCount = wordCount ?? TextSegmenter.wordCount(displayText)
         self.characterCount = characterCount ?? TextSegmenter.nonWhitespaceCharacterCount(displayText)
     }
@@ -73,45 +132,156 @@ enum TextSegmenter {
         return lines.joined(separator: "\n")
     }
 
+    static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func stableIntHash(fromHex hex: String) -> Int {
+        let prefix = hex.prefix(16)
+        let value = UInt64(prefix, radix: 16) ?? 0
+        return Int(bitPattern: UInt(truncatingIfNeeded: value))
+    }
+
     static func segment(_ rawText: String) -> SegmentedDocument {
+        let hash = sha256Hex(rawText)
         let cleaned = cleanMarkdown(rawText)
         let paragraphs = cleaned
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        let blocks = paragraphs.map { StyledBlock(kind: .paragraph, text: $0) }
+        return segment(blocks: blocks, contentHash: hash)
+    }
 
+    /// Segments raw plain text without running Markdown stripping so `*`, `_`, `` ` ``, `~` stay intact.
+    static func segmentPlainText(_ rawText: String, contentHash: String? = nil) -> SegmentedDocument {
+        let hash = contentHash ?? sha256Hex(rawText)
+        let normalized = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let paragraphs = normalized
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let blocks = paragraphs.map { StyledBlock(kind: .paragraph, text: $0) }
+        return segment(blocks: blocks, contentHash: hash)
+    }
+
+    /// Segments pre-parsed structured blocks (from EPUB or Markdown) while preserving exact
+    /// block/inline typography ranges and HTML/heading anchors.
+    static func segment(blocks rawBlocks: [StyledBlock], contentHash: String? = nil) -> SegmentedDocument {
         var displayBuilder = ""
         var segments: [TextSegment] = []
+        var docBlocks: [DocumentBlock] = []
+        var anchorToSegment: [String: Int] = [:]
         var utf16Offset = 0
+        var paragraphIdx = 0
 
-        for (pIdx, para) in paragraphs.enumerated() {
-            if pIdx > 0 {
+        for block in rawBlocks {
+            let trimmed: String
+            let leadTrimUTF16: Int
+            if case .codeBlock = block.kind {
+                trimmed = block.text.trimmingCharacters(in: .newlines)
+                leadTrimUTF16 = leadingUTF16Offset(of: trimmed, in: block.text)
+            } else {
+                trimmed = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                leadTrimUTF16 = leadingUTF16Offset(of: trimmed, in: block.text)
+            }
+            guard !trimmed.isEmpty else { continue }
+
+            if paragraphIdx > 0 {
                 displayBuilder.append("\n")
                 utf16Offset += 1
             }
 
-            let rawSentences = splitParagraphIntoSentences(para)
-            let balanced = balanceSentences(rawSentences)
+            let blockStartUTF16 = utf16Offset
+            let firstSegmentIndexOfBlock = segments.count
 
-            for s in balanced {
+            // List items show a visual bullet/number prefix that is excluded from TTS speech & pill highlights.
+            var prefixUTF16 = 0
+            if case .listItem(let prefix) = block.kind, !prefix.isEmpty {
+                displayBuilder.append(prefix)
+                prefixUTF16 = prefix.utf16.count
+                utf16Offset += prefixUTF16
+            }
+
+            let textStartUTF16 = utf16Offset
+            let sentences: [String]
+            switch block.kind {
+            case .codeBlock:
+                // Keep code blocks line-segmented so long code never creates giant TTS chunks.
+                let codeLines = trimmed.components(separatedBy: "\n")
+                var acc: [String] = []
+                for (lineIdx, line) in codeLines.enumerated() {
+                    let suffix = lineIdx + 1 < codeLines.count ? "\n" : ""
+                    let piece = line + suffix
+                    if !piece.isEmpty {
+                        acc.append(piece)
+                    }
+                }
+                sentences = acc.isEmpty ? [trimmed] : acc
+            default:
+                let rawSentences = splitParagraphIntoSentences(trimmed)
+                sentences = balanceSentences(rawSentences)
+            }
+
+            for s in sentences {
                 let len = s.utf16.count
                 let range = NSRange(location: utf16Offset, length: len)
                 segments.append(TextSegment(
                     index: segments.count,
-                    paragraphIndex: pIdx,
+                    paragraphIndex: paragraphIdx,
                     text: s,
                     displayRange: range
                 ))
                 displayBuilder.append(s)
                 utf16Offset += len
             }
+
+            let blockRange = NSRange(location: blockStartUTF16, length: utf16Offset - blockStartUTF16)
+            let trimmedLen = trimmed.utf16.count
+            var mappedSpans: [InlineStyleSpan] = []
+            for span in block.inlineSpans {
+                let sStart = max(0, span.range.location - leadTrimUTF16)
+                let sEnd = min(trimmedLen, NSMaxRange(span.range) - leadTrimUTF16)
+                if sEnd > sStart {
+                    mappedSpans.append(InlineStyleSpan(
+                        range: NSRange(location: textStartUTF16 + sStart, length: sEnd - sStart),
+                        style: span.style
+                    ))
+                }
+            }
+
+            docBlocks.append(DocumentBlock(
+                kind: block.kind,
+                displayRange: blockRange,
+                inlineSpans: mappedSpans
+            ))
+
+            if segments.count > firstSegmentIndexOfBlock {
+                for anchor in block.anchors where anchorToSegment[anchor] == nil {
+                    anchorToSegment[anchor] = firstSegmentIndexOfBlock
+                }
+            }
+
+            paragraphIdx += 1
         }
 
+        let finalHash = contentHash ?? sha256Hex(displayBuilder)
         return SegmentedDocument(
-            rawHash: rawText.hashValue,
+            rawHash: stableIntHash(fromHex: finalHash),
+            contentHash: finalHash,
             displayText: displayBuilder,
-            segments: segments
+            segments: segments,
+            blocks: docBlocks,
+            anchorToSegment: anchorToSegment
         )
+    }
+
+    private static func leadingUTF16Offset(of trimmed: String, in original: String) -> Int {
+        guard !trimmed.isEmpty, let range = original.range(of: trimmed) else { return 0 }
+        return original.utf16.distance(from: original.startIndex, to: range.lowerBound)
     }
 
     // MARK: - Markdown Table Helper

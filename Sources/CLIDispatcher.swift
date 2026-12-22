@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import MachO
 
-let readPopVersion = "0.2.9"
+let readPopVersion = "0.3.0"
 
 struct CLIDispatchPaths: Sendable {
     let pidFile: URL
@@ -16,34 +16,59 @@ struct CLIDispatchPaths: Sendable {
 }
 
 struct DispatchPayload: Codable, Equatable, Sendable {
-    let text: String
+    let text: String?
+    let filePath: String?
+    let openLibrary: Bool?
     let ts: Double?
+
+    init(
+        text: String? = nil,
+        filePath: String? = nil,
+        openLibrary: Bool? = nil,
+        ts: Double? = nil
+    ) {
+        self.text = text
+        self.filePath = filePath
+        self.openLibrary = openLibrary
+        self.ts = ts
+    }
 }
 
 enum CLIDispatcher {
+    static let bundleIdentifier = "io.readpop.macos"
     static let defaultServiceName = "ReadPop"
     static let clipboardServiceName = "ReadPop Clipboard"
+    static let selectionServiceMessage = "handleReadSelection"
+    static let clipboardServiceMessage = "handleReadClipboard"
+
+    static var defaultAppBundleURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/ReadPop.app")
+    }
 
     private static let usageText = """
     ReadPop \(readPopVersion) — Native macOS floating TTS reader
 
     Usage:
-      readpop [options]
+      readpop [options] [file]
       echo "Hello world" | readpop
+      readpop book.epub
       readpop --text "Hello world"
       readpop --clipboard
+      readpop --library
 
     Options:
       --text <string>               Read the provided text directly
-      --clipboard                   Read current clipboard text directly
-      --dispatch, --bg              Dispatch stdin or clipboard text to the floating reader
+      --clipboard                   Read current clipboard text or file directly
+      --library                     Open the ReadPop Library view
+      --dispatch, --bg              Dispatch stdin or clipboard content to the floating reader
       --stop                        Stop playback and close the running ReadPop panel
-      --doctor [--json]             Check binary, TTS backend, Quick Action services, and shortcuts
+      --doctor [--json]             Check binary, TTS backend, macOS Services, and shortcuts
       --bind-shortcut <key>         Bind global macOS Services shortcut (e.g. "control+s" or "control+shift+s")
-        [--clipboard]               Target the ReadPop Clipboard Quick Action instead of ReadPop
+        [--clipboard]               Target the ReadPop Clipboard Service instead of ReadPop
         [--force]                   Overwrite an existing shortcut conflict
       --unbind-shortcut             Remove ReadPop's macOS Services shortcut entry
-        [--clipboard]               Target the ReadPop Clipboard Quick Action instead of ReadPop
+        [--clipboard]               Target the ReadPop Clipboard Service instead of ReadPop
       --config                      Open ~/.config/readpop/config.json (creating it if needed)
       --config-path                 Print the config file path
       -v, --version                 Print version information
@@ -115,6 +140,8 @@ enum CLIDispatcher {
         }
 
         var explicitText: String?
+        var explicitFilePath: String?
+        var openLibrary = false
         var explicitDispatch = false
         var forceClipboard = false
         var unknownFlag: String?
@@ -134,6 +161,10 @@ enum CLIDispatcher {
                 forceClipboard = true
                 explicitDispatch = true
                 i += 1
+            case "--library":
+                openLibrary = true
+                explicitDispatch = true
+                i += 1
             case "--dispatch", "--bg":
                 explicitDispatch = true
                 i += 1
@@ -148,13 +179,16 @@ enum CLIDispatcher {
                     unknownFlag = arg
                     i += 1
                 } else {
+                    if explicitFilePath == nil {
+                        explicitFilePath = arg
+                    }
                     i += 1
                 }
             }
         }
 
         let isCLIBasename = (invokedName == "readpop")
-        let shouldDispatch = isCLIBasename || explicitDispatch || explicitText != nil
+        let shouldDispatch = isCLIBasename || explicitDispatch || explicitText != nil || openLibrary
 
         if let flag = unknownFlag, shouldDispatch {
             writeStderr("Unknown option: \(flag)\nTry 'readpop --help' for usage.\n")
@@ -165,12 +199,37 @@ enum CLIDispatcher {
             return nil
         }
 
-        let text: String
-        if let explicitText {
-            text = explicitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: DispatchPayload
+        if openLibrary {
+            payload = DispatchPayload(openLibrary: true, ts: Date().timeIntervalSince1970)
+        } else if let explicitText {
+            let trimmed = explicitText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return 0 }
+            payload = DispatchPayload(text: trimmed, ts: Date().timeIntervalSince1970)
+        } else if let explicitFilePath {
+            let url = URL(fileURLWithPath: explicitFilePath).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                writeStderr("Error: file not found: \(explicitFilePath)\n")
+                return 1
+            }
+            guard DocumentLoader.isSupportedFileURL(url) else {
+                writeStderr("Error: unsupported file type: \(url.lastPathComponent)\n")
+                return 1
+            }
+            payload = DispatchPayload(filePath: url.path, ts: Date().timeIntervalSince1970)
         } else if forceClipboard {
-            text = NSPasteboard.general.string(forType: .string)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fileURLs = DocumentLoader.extractFileURLs(from: .general)
+            if !fileURLs.isEmpty {
+                guard let supported = fileURLs.first(where: { DocumentLoader.isSupportedFileURL($0) }) else {
+                    return 0
+                }
+                payload = DispatchPayload(filePath: supported.path, ts: Date().timeIntervalSince1970)
+            } else {
+                let text = NSPasteboard.general.string(forType: .string)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !text.isEmpty else { return 0 }
+                payload = DispatchPayload(text: text, ts: Date().timeIntervalSince1970)
+            }
         } else {
             var collected = ""
             if isatty(STDIN_FILENO) == 0 {
@@ -178,18 +237,26 @@ enum CLIDispatcher {
                 collected = (String(data: data, encoding: .utf8) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            if collected.isEmpty {
-                collected = NSPasteboard.general.string(forType: .string)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !collected.isEmpty {
+                payload = DispatchPayload(text: collected, ts: Date().timeIntervalSince1970)
+            } else {
+                let fileURLs = DocumentLoader.extractFileURLs(from: .general)
+                if !fileURLs.isEmpty {
+                    guard let supported = fileURLs.first(where: { DocumentLoader.isSupportedFileURL($0) }) else {
+                        return 0
+                    }
+                    payload = DispatchPayload(filePath: supported.path, ts: Date().timeIntervalSince1970)
+                } else {
+                    let clip = NSPasteboard.general.string(forType: .string)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !clip.isEmpty else { return 0 }
+                    payload = DispatchPayload(text: clip, ts: Date().timeIntervalSince1970)
+                }
             }
-            text = collected
-        }
-        guard !text.isEmpty else {
-            return 0
         }
 
         do {
-            try writePayloadAtomic(text: text, to: paths.payloadFile)
+            try writePayloadAtomic(payload, to: paths.payloadFile)
         } catch {
             writeStderr("Error: failed to write payload: \(error.localizedDescription)\n")
             return 1
@@ -214,7 +281,10 @@ enum CLIDispatcher {
     // MARK: - IPC Helpers
 
     static func writePayloadAtomic(text: String, to payloadFile: URL) throws {
-        let payload = DispatchPayload(text: text, ts: Date().timeIntervalSince1970)
+        try writePayloadAtomic(DispatchPayload(text: text, ts: Date().timeIntervalSince1970), to: payloadFile)
+    }
+
+    static func writePayloadAtomic(_ payload: DispatchPayload, to payloadFile: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(payload)
@@ -311,7 +381,38 @@ enum CLIDispatcher {
         return URL(fileURLWithPath: argv0).resolvingSymlinksInPath().path
     }
 
+    static func enclosingAppBundleURL(forExecutablePath executablePath: String) -> URL? {
+        let url = URL(fileURLWithPath: executablePath).standardizedFileURL
+        // Expected layout: .../ReadPop.app/Contents/MacOS/ReadPop
+        let macOSDir = url.deletingLastPathComponent()
+        let contentsDir = macOSDir.deletingLastPathComponent()
+        let appDir = contentsDir.deletingLastPathComponent()
+        if macOSDir.lastPathComponent == "MacOS",
+           contentsDir.lastPathComponent == "Contents",
+           appDir.pathExtension == "app" {
+            return appDir
+        }
+        return nil
+    }
+
     static func spawnDetachedGUI(executablePath: String) -> Bool {
+        // Launch `.app` bundles via LaunchServices (`open -g -a`) so CLI launches share the exact
+        // same single-instance process as native macOS NSServices and Finder Open With.
+        if let appBundle = enclosingAppBundleURL(forExecutablePath: executablePath) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-g", "-a", appBundle.path, "--args", "--gui"]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    return true
+                }
+            }
+        }
+
         var fileActions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
@@ -454,8 +555,18 @@ enum CLIDispatcher {
         return "\(names.joined(separator: " + ")) (\(symbols))"
     }
 
-    static func pbsServiceKey(for serviceName: String) -> String {
+    static func legacyWorkflowPBSKey(for serviceName: String) -> String {
         "(null) - \(serviceName) - runWorkflowAsService"
+    }
+
+    static func pbsServiceKey(for serviceName: String) -> String {
+        if serviceName == defaultServiceName {
+            return "\(bundleIdentifier) - \(defaultServiceName) - \(selectionServiceMessage)"
+        }
+        if serviceName == clipboardServiceName {
+            return "\(bundleIdentifier) - \(clipboardServiceName) - \(clipboardServiceMessage)"
+        }
+        return legacyWorkflowPBSKey(for: serviceName)
     }
 
     @discardableResult
@@ -483,11 +594,12 @@ enum CLIDispatcher {
 
         var status = defaults.dictionary(forKey: "NSServicesStatus") ?? [:]
         let targetKey = pbsServiceKey(for: serviceName)
+        let legacyKey = legacyWorkflowPBSKey(for: serviceName)
 
-        // Check for conflicts against currently installed workflows only (ignore stale deleted services)
+        // Check for conflicts against currently installed workflows only (ignore stale deleted services and our own legacy key)
         let installedNames = installedWorkflowNames(in: servicesDir)
         if !force {
-            for (existingKey, rawEntry) in status where existingKey != targetKey {
+            for (existingKey, rawEntry) in status where existingKey != targetKey && existingKey != legacyKey {
                 guard let dict = rawEntry as? [String: Any],
                       let existingShortcut = dict["key_equivalent"] as? String,
                       existingShortcut == normalized else { continue }
@@ -496,6 +608,11 @@ enum CLIDispatcher {
                     return 0
                 }
             }
+        }
+
+        // Remove superseded legacy Automator workflow key if migrating to native app NSServices
+        if legacyKey != targetKey {
+            status.removeValue(forKey: legacyKey)
         }
 
         var entry = (status[targetKey] as? [String: Any]) ?? [:]
@@ -526,7 +643,10 @@ enum CLIDispatcher {
         }
         var status = defaults.dictionary(forKey: "NSServicesStatus") ?? [:]
         let targetKey = pbsServiceKey(for: serviceName)
-        if status.removeValue(forKey: targetKey) != nil {
+        let legacyKey = legacyWorkflowPBSKey(for: serviceName)
+        let removedNative = status.removeValue(forKey: targetKey) != nil
+        let removedLegacy = (legacyKey != targetKey) && (status.removeValue(forKey: legacyKey) != nil)
+        if removedNative || removedLegacy {
             defaults.set(status, forKey: "NSServicesStatus")
             defaults.synchronize()
             if refreshPBS {
@@ -564,6 +684,7 @@ enum CLIDispatcher {
         argv0: String = CommandLine.arguments.first ?? "",
         configURL: URL? = nil,
         servicesDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Services"),
+        appBundleURL: URL? = nil,
         pbsSuite: String = "pbs"
     ) -> DoctorReport {
         let binaryPath = resolveSelfExecutablePath(argv0: argv0)
@@ -630,7 +751,31 @@ enum CLIDispatcher {
         let pbsStatus = UserDefaults(suiteName: pbsSuite)?.dictionary(forKey: "NSServicesStatus") ?? [:]
         var foundServices: [DoctorServiceInfo] = []
 
-        if let items = try? FileManager.default.contentsOfDirectory(at: servicesDir, includingPropertiesForKeys: nil) {
+        // 1. Check native NSServices declared in ReadPop.app/Contents/Info.plist
+        let candidateApp = appBundleURL ?? enclosingAppBundleURL(forExecutablePath: binaryPath) ?? defaultAppBundleURL
+        let appInfoURL = candidateApp.appendingPathComponent("Contents/Info.plist")
+        if let data = try? Data(contentsOf: appInfoURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let bundleID = plist["CFBundleIdentifier"] as? String,
+           let services = plist["NSServices"] as? [[String: Any]] {
+            for svc in services {
+                guard let menu = svc["NSMenuItem"] as? [String: Any],
+                      let title = menu["default"] as? String, !title.isEmpty,
+                      let message = svc["NSMessage"] as? String, !message.isEmpty else { continue }
+                let pbsKey = "\(bundleID) - \(title) - \(message)"
+                let rawKey = (pbsStatus[pbsKey] as? [String: Any])?["key_equivalent"] as? String
+                foundServices.append(DoctorServiceInfo(
+                    name: title,
+                    path: candidateApp.path,
+                    shortcutRaw: rawKey,
+                    shortcutDisplay: rawKey.map(formatShortcutDisplay)
+                ))
+            }
+        }
+
+        // 2. Fallback to legacy Automator .workflow services if native NSServices weren't found
+        if foundServices.isEmpty,
+           let items = try? FileManager.default.contentsOfDirectory(at: servicesDir, includingPropertiesForKeys: nil) {
             for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
             where item.pathExtension == "workflow" {
                 let wflowURL = item.appendingPathComponent("Contents/document.wflow")
@@ -640,7 +785,9 @@ enum CLIDispatcher {
                 }
                 let serviceName = serviceDisplayName(for: item)
                 let pbsKey = pbsServiceKey(for: serviceName)
-                let rawKey = (pbsStatus[pbsKey] as? [String: Any])?["key_equivalent"] as? String
+                let legacyKey = legacyWorkflowPBSKey(for: serviceName)
+                let rawKey = ((pbsStatus[pbsKey] as? [String: Any])?["key_equivalent"] as? String)
+                    ?? ((pbsStatus[legacyKey] as? [String: Any])?["key_equivalent"] as? String)
                 foundServices.append(DoctorServiceInfo(
                     name: serviceName,
                     path: item.path,
@@ -651,7 +798,7 @@ enum CLIDispatcher {
         }
 
         if foundServices.isEmpty {
-            hints.append("Install macOS Quick Action Services: ./scripts/install.sh")
+            hints.append("Install ReadPop.app and macOS Services: ./scripts/install.sh")
         } else {
             for svc in foundServices where svc.shortcutRaw == nil {
                 if svc.name == clipboardServiceName {
@@ -700,7 +847,7 @@ enum CLIDispatcher {
         print("\(report.backendOK ? "✓" : "✗") Backend:  \(report.backendDetail)")
 
         if report.services.isEmpty {
-            print("! Service:  not installed in ~/Library/Services")
+            print("! Service:  not registered (run ./scripts/install.sh)")
         } else {
             for svc in report.services {
                 let sc = svc.shortcutDisplay ?? "not bound"
@@ -722,9 +869,9 @@ enum CLIDispatcher {
             let clipShortcut = report.services.first(where: { $0.name == clipboardServiceName })?.shortcutDisplay
             print("")
             if let clipShortcut {
-                print("Ready! Select text and press \(primaryShortcut), or copy text and press \(clipShortcut).")
+                print("Ready! Select text or a file and press \(primaryShortcut), or copy text/file and press \(clipShortcut).")
             } else {
-                print("Ready! Select any text and press \(primaryShortcut), or test via:")
+                print("Ready! Select any text or file and press \(primaryShortcut), or test via:")
                 print("  readpop --text \"Hello from ReadPop.\"")
             }
         }

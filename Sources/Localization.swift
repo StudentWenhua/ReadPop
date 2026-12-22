@@ -641,4 +641,269 @@ struct L10n: Sendable {
         case .de: return "Wiedergabefehler: \(detail)"
         }
     }
+
+    // MARK: - Library & Chapters
+
+    var libraryTitle: String {
+        switch language {
+        case .en: return "Library"
+        case .zhHans: return "资料库"
+        case .zhHant: return "資料庫"
+        case .ja: return "ライブラリ"
+        case .ko: return "보관함"
+        case .es: return "Biblioteca"
+        case .fr: return "Bibliothèque"
+        case .de: return "Mediathek"
+        }
+    }
+
+    var libraryTooltip: String {
+        switch language {
+        case .en: return "Library (⌘L)"
+        case .zhHans: return "资料库 (⌘L)"
+        case .zhHant: return "資料庫 (⌘L)"
+        case .ja: return "ライブラリ (⌘L)"
+        case .ko: return "보관함 (⌘L)"
+        case .es: return "Biblioteca (⌘L)"
+        case .fr: return "Bibliothèque (⌘L)"
+        case .de: return "Mediathek (⌘L)"
+        }
+    }
+
+    var backToReaderTooltip: String {
+        switch language {
+        case .en: return "Back to Reader (⌘L)"
+        case .zhHans: return "返回朗读页 (⌘L)"
+        case .zhHant: return "返回朗讀頁 (⌘L)"
+        case .ja: return "リーダーに戻る (⌘L)"
+        case .ko: return "읽기 화면으로 (⌘L)"
+        case .es: return "Volver al lector (⌘L)"
+        case .fr: return "Retour au lecteur (⌘L)"
+        case .de: return "Zurück zum Reader (⌘L)"
+        }
+    }
+
+    var saveToLibraryTooltip: String {
+        switch language {
+        case .en: return "Add to Library (⌘D)"
+        case .zhHans: return "加入资料库 (⌘D)"
+        case .zhHant: return "加入資料庫 (⌘D)"
+        case .ja: return "ライブラリに追加 (⌘D)"
+        case .ko: return "보관함에 추가 (⌘D)"
+        case .es: return "Añadir a la biblioteca (⌘D)"
+        case .fr: return "Ajouter à la bibliothèque (⌘D)"
+        case .de: return "Zur Mediathek hinzufügen (⌘D)"
+        }
+    }
+
+    var savedInLibraryTooltip: String {
+        switch language {
+        case .en: return "In Library — click to remove (⌘D)"
+        case .zhHans: return "已在资料库中（点击移出，⌘D）"
+        case .zhHant: return "已在資料庫中（點擊移出，⌘D）"
+        case .ja: return "ライブラリに保存済み（クリックで削除、⌘D）"
+        case .ko: return "보관함에 저장됨 (클릭하여 제거, ⌘D)"
+        case .es: return "En la biblioteca (clic para quitar, ⌘D)"
+        case .fr: return "Dans la bibliothèque (cliquer pour retirer, ⌘D)"
+        case .de: return "In der Mediathek (zum Entfernen klicken, ⌘D)"
+        }
+    }
+
+    var librarySearchPlaceholder: String {
+        switch language {
+        case .en: return "Search library..."
+        case .zhHans: return "搜索资料库…"
+        case .zhHant: return "搜尋資料庫…"
+        case .ja: return "ライブラリを検索…"
+        case .ko: return "보관함 검색…"
+        case .es: return "Buscar en la biblioteca…"
+        case .fr: return "Rechercher dans la bibliothèque…"
+        case .de: return "Mediathek durchsuchen…"
+        }
+    }
+
+    var libraryEmptyTitle: String {
+        switch language {
+        case .en: return "Your Library is Empty"
+        case .zhHans: return "资料库还是空的"
+        case .zhHant: return "資料庫還是空的"
+        case .ja: return "ライブラリは空です"
+        case .ko: return "보관함이 비어 있습니다"
+        case .es: return "Tu biblioteca está vacía"
+        case .fr: return "Votre bibliothèque est vide"
+        case .de: return "Deine Mediathek ist leer"
+        }
+    }
+
+    var libraryEmptySubtitle: String {
+        switch language {
+        case .en: return "Save anything while reading with ⌘D, or drop an EPUB, Markdown, or text file here."
+        case .zhHans: return "朗读时按 ⌘D 加入资料库，或直接拖入 EPUB / Markdown / 文本文件。"
+        case .zhHant: return "朗讀時按 ⌘D 加入資料庫，或直接拖入 EPUB / Markdown / 純文字檔。"
+        case .ja: return "再生中に ⌘D で保存するか、EPUB・Markdown・テキストファイルをドラッグできます。"
+        case .ko: return "읽는 중 ⌘D로 저장하거나 EPUB, Markdown, 텍스트 파일을 끌어다 놓으세요."
+        case .es: return "Guarda mientras lees con ⌘D, o arrastra aquí un archivo EPUB, Markdown o de texto."
+        case .fr: return "Enregistrez en cours de lecture avec ⌘D, ou déposez ici un fichier EPUB, Markdown ou texte."
+        case .de: return "Speichere beim Lesen mit ⌘D oder ziehe eine EPUB-, Markdown- oder Textdatei hierher."
+        }
+    }
+
+    var tocSearchPlaceholder: String {
+        switch language {
+        case .en: return "Search chapters..."
+        case .zhHans: return "搜索章节…"
+        case .zhHant: return "搜尋章節…"
+        case .ja: return "章を検索…"
+        case .ko: return "목차 검색…"
+        case .es: return "Buscar capítulos…"
+        case .fr: return "Rechercher un chapitre…"
+        case .de: return "Kapitel durchsuchen…"
+        }
+    }
+
+    var menuContinueReading: String {
+        switch language {
+        case .en: return "Continue Reading"
+        case .zhHans: return "继续朗读"
+        case .zhHant: return "繼續朗讀"
+        case .ja: return "続きを読む"
+        case .ko: return "계속 읽기"
+        case .es: return "Seguir leyendo"
+        case .fr: return "Continuer la lecture"
+        case .de: return "Weiterlesen"
+        }
+    }
+
+    var menuRemoveFromLibrary: String {
+        switch language {
+        case .en: return "Remove from Library"
+        case .zhHans: return "从资料库移出"
+        case .zhHant: return "從資料庫移出"
+        case .ja: return "ライブラリから削除"
+        case .ko: return "보관함에서 제거"
+        case .es: return "Quitar de la biblioteca"
+        case .fr: return "Retirer de la bibliothèque"
+        case .de: return "Aus Mediathek entfernen"
+        }
+    }
+
+    var tocTooltip: String {
+        switch language {
+        case .en: return "Table of Contents"
+        case .zhHans: return "章节目录"
+        case .zhHant: return "章節目錄"
+        case .ja: return "目次"
+        case .ko: return "목차"
+        case .es: return "Índice"
+        case .fr: return "Table des matières"
+        case .de: return "Inhaltsverzeichnis"
+        }
+    }
+
+    var prevChapterTooltip: String {
+        switch language {
+        case .en: return "Previous Chapter"
+        case .zhHans: return "上一章"
+        case .zhHant: return "上一章"
+        case .ja: return "前の章"
+        case .ko: return "이전 장"
+        case .es: return "Capítulo anterior"
+        case .fr: return "Chapitre précédent"
+        case .de: return "Vorheriges Kapitel"
+        }
+    }
+
+    var nextChapterTooltip: String {
+        switch language {
+        case .en: return "Next Chapter"
+        case .zhHans: return "下一章"
+        case .zhHant: return "下一章"
+        case .ja: return "次の章"
+        case .ko: return "다음 장"
+        case .es: return "Capítulo siguiente"
+        case .fr: return "Chapitre suivant"
+        case .de: return "Nächstes Kapitel"
+        }
+    }
+
+    func chapterProgress(chapter: Int, totalChapters: Int, percent: Int) -> String {
+        switch language {
+        case .en: return "Ch. \(chapter)/\(totalChapters) · \(percent)%"
+        case .zhHans: return "第 \(chapter)/\(totalChapters) 章 · \(percent)%"
+        case .zhHant: return "第 \(chapter)/\(totalChapters) 章 · \(percent)%"
+        case .ja: return "第\(chapter)/\(totalChapters)章 · \(percent)%"
+        case .ko: return "\(chapter)/\(totalChapters)장 · \(percent)%"
+        case .es: return "Cap. \(chapter)/\(totalChapters) · \(percent)%"
+        case .fr: return "Ch. \(chapter)/\(totalChapters) · \(percent)%"
+        case .de: return "Kap. \(chapter)/\(totalChapters) · \(percent)%"
+        }
+    }
+
+    func segmentProgress(current: Int, total: Int, percent: Int) -> String {
+        switch language {
+        case .en: return "\(current) / \(total) · \(percent)%"
+        case .zhHans: return "\(current) / \(total) 句 · \(percent)%"
+        case .zhHant: return "\(current) / \(total) 句 · \(percent)%"
+        case .ja: return "\(current) / \(total) 文 · \(percent)%"
+        case .ko: return "\(current) / \(total)문장 · \(percent)%"
+        case .es: return "\(current) / \(total) · \(percent)%"
+        case .fr: return "\(current) / \(total) · \(percent)%"
+        case .de: return "\(current) / \(total) · \(percent)%"
+        }
+    }
+
+    var justNow: String {
+        switch language {
+        case .en: return "Just now"
+        case .zhHans: return "刚刚"
+        case .zhHant: return "剛剛"
+        case .ja: return "たった今"
+        case .ko: return "방금"
+        case .es: return "Ahora"
+        case .fr: return "À l'instant"
+        case .de: return "Gerade eben"
+        }
+    }
+
+    func relativeTime(from date: Date, now: Date = Date()) -> String {
+        let delta = max(0, Int(now.timeIntervalSince(date)))
+        if delta < 60 { return justNow }
+        let minutes = delta / 60
+        if minutes < 60 {
+            switch language {
+            case .en: return "\(minutes)m ago"
+            case .zhHans: return "\(minutes) 分钟前"
+            case .zhHant: return "\(minutes) 分鐘前"
+            case .ja: return "\(minutes)分前"
+            case .ko: return "\(minutes)분 전"
+            case .es: return "hace \(minutes) min"
+            case .fr: return "il y a \(minutes) min"
+            case .de: return "vor \(minutes) Min."
+            }
+        }
+        let hours = minutes / 60
+        if hours < 24 {
+            switch language {
+            case .en: return "\(hours)h ago"
+            case .zhHans: return "\(hours) 小时前"
+            case .zhHant: return "\(hours) 小時前"
+            case .ja: return "\(hours)時間前"
+            case .ko: return "\(hours)시간 전"
+            case .es: return "hace \(hours) h"
+            case .fr: return "il y a \(hours) h"
+            case .de: return "vor \(hours) Std."
+            }
+        }
+        let days = hours / 24
+        switch language {
+        case .en: return "\(days)d ago"
+        case .zhHans: return "\(days) 天前"
+        case .zhHant: return "\(days) 天前"
+        case .ja: return "\(days)日前"
+        case .ko: return "\(days)일 전"
+        case .es: return "hace \(days) d"
+        case .fr: return "il y a \(days) j"
+        case .de: return "vor \(days) T."
+        }
+    }
 }

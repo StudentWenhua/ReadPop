@@ -29,15 +29,74 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.9</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Readable Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.idpf.epub-container</string>
+                <string>com.apple.ibooks.epub</string>
+                <string>net.daringfireball.markdown</string>
+                <string>public.plain-text</string>
+                <string>public.json</string>
+                <string>public.yaml</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>ReadPop</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>handleReadSelection</string>
+            <key>NSPortName</key>
+            <string>ReadPop</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>public.utf8-plain-text</string>
+                <string>NSStringPboardType</string>
+            </array>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>org.idpf.epub-container</string>
+                <string>com.apple.ibooks.epub</string>
+                <string>net.daringfireball.markdown</string>
+                <string>public.plain-text</string>
+                <string>public.json</string>
+                <string>public.yaml</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>ReadPop Clipboard</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>handleReadClipboard</string>
+            <key>NSPortName</key>
+            <string>ReadPop</string>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
@@ -49,15 +108,27 @@ PLIST
     -warnings-as-errors \
     -framework AppKit \
     -framework AVFoundation \
+    -framework UniformTypeIdentifiers \
+    -lcompression \
+    -lxml2 \
     -o "$MACOS_DIR/ReadPop" \
     "$ROOT_DIR/Sources/Localization.swift" \
     "$ROOT_DIR/Sources/Config.swift" \
     "$ROOT_DIR/Sources/TextSegmenter.swift" \
+    "$ROOT_DIR/Sources/ZipArchive.swift" \
+    "$ROOT_DIR/Sources/EPUBParser.swift" \
+    "$ROOT_DIR/Sources/MarkdownParser.swift" \
+    "$ROOT_DIR/Sources/DocumentLoader.swift" \
+    "$ROOT_DIR/Sources/LibraryStore.swift" \
     "$ROOT_DIR/Sources/TTSProviders.swift" \
     "$ROOT_DIR/Sources/TTSEngine.swift" \
+    "$ROOT_DIR/Sources/ReadingSession.swift" \
+    "$ROOT_DIR/Sources/TOCPopover.swift" \
+    "$ROOT_DIR/Sources/LibraryView.swift" \
     "$ROOT_DIR/Sources/ReaderWindow.swift" \
     "$ROOT_DIR/Sources/CLIDispatcher.swift" \
     "$ROOT_DIR/Sources/main.swift"
 
 chmod +x "$MACOS_DIR/ReadPop"
+codesign --force --sign - "$APP_DIR" >/dev/null 2>&1 || true
 echo "Built $APP_DIR"

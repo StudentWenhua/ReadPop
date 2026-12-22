@@ -6,17 +6,39 @@ import Foundation
 @MainActor
 private final class AppearanceAwareEffectView: NSVisualEffectView {
     var onAppearanceChange: (() -> Void)?
+    var onFileDropped: ((URL) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let urls = DocumentLoader.extractFileURLs(from: sender.draggingPasteboard)
+        return urls.contains(where: { DocumentLoader.isSupportedFileURL($0) }) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = DocumentLoader.extractFileURLs(from: sender.draggingPasteboard)
+        guard let supported = urls.first(where: { DocumentLoader.isSupportedFileURL($0) }) else {
+            return false
+        }
+        onFileDropped?(supported)
+        return true
     }
 }
 
 // MARK: - Subtle Hover Icon Button
 
 @MainActor
-private final class HoverIconButton: NSButton {
+final class HoverIconButton: NSButton {
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
     var activeTint: NSColor? = nil {
@@ -308,9 +330,8 @@ private final class ReaderTextView: NSTextView {
 
         let origin = textContainerOrigin
         // Use enumerateLineFragments so multi-line ranges never get coalesced into a single tall rect.
-        // Each visual line gets its own optically centered rounded pill bounded to the font's true
-        // typographic height (excluding inter-line spacing).
-        let typographicHeight = layoutManager.defaultLineHeight(for: activeFont)
+        // Each visual line gets its own optically centered rounded pill bounded to that line's actual
+        // font height (so headings, code, and body text each get accurate pills).
         let topPad: CGFloat = 1.5
         let bottomPad: CGFloat = 1.0
         let nsText = textStorage?.string as NSString?
@@ -320,6 +341,7 @@ private final class ReaderTextView: NSTextView {
             var segLineGlyphs = NSIntersectionRange(lineGlyphRange, glyphs)
             guard segLineGlyphs.length > 0 else { return }
 
+            var lineFirstChar = 0
             if let nsText {
                 var lineChars = layoutManager.characterRange(forGlyphRange: segLineGlyphs, actualGlyphRange: nil)
                 while lineChars.length > 0 {
@@ -335,12 +357,22 @@ private final class ReaderTextView: NSTextView {
                 guard lineChars.length > 0 else { return }
                 let trimmed = nsText.substring(with: lineChars).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
+                lineFirstChar = lineChars.location
                 segLineGlyphs = layoutManager.glyphRange(forCharacterRange: lineChars, actualCharacterRange: nil)
                 guard segLineGlyphs.length > 0 else { return }
             }
 
             let lineBox = layoutManager.boundingRect(forGlyphRange: segLineGlyphs, in: textContainer)
             guard lineBox.width > 0.5 else { return }
+
+            let lineFont: NSFont
+            if let storage = self.textStorage, lineFirstChar >= 0, lineFirstChar < storage.length,
+               let f = storage.attribute(.font, at: lineFirstChar, effectiveRange: nil) as? NSFont {
+                lineFont = f
+            } else {
+                lineFont = self.activeFont
+            }
+            let typographicHeight = layoutManager.defaultLineHeight(for: lineFont)
 
             let coreHeight = min(usedRect.height, typographicHeight)
             let pillY = floor((origin.y + usedRect.minY - topPad) * 2.0) / 2.0
@@ -356,13 +388,58 @@ private final class ReaderTextView: NSTextView {
         }
     }
 
+    private func binarySearchSegment(containing charIdx: Int) -> Int? {
+        var lo = 0
+        var hi = segments.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) >> 1
+            let r = segments[mid].displayRange
+            if charIdx < r.location {
+                hi = mid - 1
+            } else if charIdx >= NSMaxRange(r) {
+                lo = mid + 1
+            } else {
+                return segments[mid].index
+            }
+        }
+        return nil
+    }
+
+    private func nearestSegmentIndex(to charIdx: Int) -> Int? {
+        guard !segments.isEmpty else { return nil }
+        if let exact = binarySearchSegment(containing: charIdx) {
+            return exact
+        }
+        var lo = 0
+        var hi = segments.count - 1
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if segments[mid].displayRange.location < charIdx {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let candidates = [max(0, lo - 1), lo]
+        var bestIdx = segments[candidates[0]].index
+        var bestDist = Int.max
+        for idx in candidates {
+            let r = segments[idx].displayRange
+            let dist = charIdx < r.location ? (r.location - charIdx) : max(0, charIdx - NSMaxRange(r))
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = segments[idx].index
+            }
+        }
+        return bestIdx
+    }
+
     private func exactSegmentIndex(at viewPoint: NSPoint) -> Int? {
         guard !segments.isEmpty, let layoutManager, let textContainer else { return nil }
         let origin = textContainerOrigin
         let containerPoint = NSPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
         guard containerPoint.y >= 0 else { return nil }
 
-        let typographicHeight = layoutManager.defaultLineHeight(for: activeFont)
         var fraction: CGFloat = 0
         let glyphIdx = layoutManager.glyphIndex(
             for: containerPoint,
@@ -370,6 +447,16 @@ private final class ReaderTextView: NSTextView {
             fractionOfDistanceThroughGlyph: &fraction
         )
         guard glyphIdx < layoutManager.numberOfGlyphs else { return nil }
+
+        let charIdx = layoutManager.characterIndexForGlyph(at: glyphIdx)
+        let lineFont: NSFont
+        if let storage = textStorage, charIdx >= 0, charIdx < storage.length,
+           let f = storage.attribute(.font, at: charIdx, effectiveRange: nil) as? NSFont {
+            lineFont = f
+        } else {
+            lineFont = activeFont
+        }
+        let typographicHeight = layoutManager.defaultLineHeight(for: lineFont)
 
         let lineRect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIdx, effectiveRange: nil)
         let hitBand = NSRect(
@@ -380,8 +467,7 @@ private final class ReaderTextView: NSTextView {
         )
         guard hitBand.contains(containerPoint) else { return nil }
 
-        let charIdx = layoutManager.characterIndexForGlyph(at: glyphIdx)
-        return segments.first(where: { NSLocationInRange(charIdx, $0.displayRange) })?.index
+        return binarySearchSegment(containing: charIdx)
     }
 
     func setSegments(_ segments: [TextSegment]) {
@@ -415,27 +501,7 @@ private final class ReaderTextView: NSTextView {
         guard !segments.isEmpty else { return }
         let point = convert(downLocation, from: nil)
         let charIdx = characterIndexForInsertion(at: point)
-        if let seg = segments.first(where: { NSLocationInRange(charIdx, $0.displayRange) }) {
-            onClickSegment?(seg.index)
-            return
-        }
-        var bestIdx: Int?
-        var bestDist = Int.max
-        for seg in segments {
-            let dist: Int
-            if charIdx < seg.displayRange.location {
-                dist = seg.displayRange.location - charIdx
-            } else if charIdx >= NSMaxRange(seg.displayRange) {
-                dist = charIdx - NSMaxRange(seg.displayRange)
-            } else {
-                dist = 0
-            }
-            if dist < bestDist {
-                bestDist = dist
-                bestIdx = seg.index
-            }
-        }
-        if let idx = bestIdx {
+        if let idx = nearestSegmentIndex(to: charIdx) {
             onClickSegment?(idx)
         }
     }
@@ -458,6 +524,13 @@ private final class ReaderPanel: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let editor = firstResponder as? NSTextView, editor.isEditable {
+            // Allow normal typing, Space, arrows, and ⌘A/⌘C/⌘V inside search/input fields;
+            // only let Esc pass to the panel shortcut handler.
+            if event.keyCode != 53 {
+                return super.performKeyEquivalent(with: event)
+            }
+        }
         if event.type == .keyDown, let handler = onKeyAction, handler(event) {
             return true
         }
@@ -469,9 +542,15 @@ private final class ReaderPanel: NSPanel {
 
 @MainActor
 final class ReaderWindowController: NSObject, NSWindowDelegate {
+    enum ViewMode: Equatable {
+        case reader
+        case library
+    }
+
     private static let frameDefaultsKey = "ReadPopPanelFrame"
 
-    let engine: TTSEngine
+    let session: ReadingSession
+    var engine: TTSEngine { session.engine }
     var onCloseRequested: (() -> Void)?
 
     private var l10n: L10n {
@@ -485,21 +564,38 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     // Top bar
     private let topBar = NSView()
     private let topDivider = NSView()
+    private let libraryToggleButton: HoverIconButton
     private let statusDot = NSView()
     private let titleLabel = NSTextField(labelWithString: "ReadPop")
     private let metaLabel = NSTextField(labelWithString: "")
     private let retryButton = NSButton(title: "", target: nil, action: nil)
+    private let bookmarkButton: HoverIconButton
+    private let actionDivider = NSView()
     private let pinButton: HoverIconButton
     private let moreButton: HoverIconButton
     private let closeButton: HoverIconButton
 
-    // Center reading canvas
+    // Conditional chapter navigation bar (28pt when multi-chapter/TOC, 0pt otherwise)
+    private let chapterBar = NSView()
+    private let chapterDivider = NSView()
+    private let prevChapterButton: HoverIconButton
+    private let chapterTitleButton = NSButton(title: "", target: nil, action: nil)
+    private let chapterCountLabel = NSTextField(labelWithString: "")
+    private let nextChapterButton: HoverIconButton
+    private var chapterBarHeightConstraint: NSLayoutConstraint?
+    private var chapterDividerHeightConstraint: NSLayoutConstraint?
+    private var activeTOCPopover: NSPopover?
+
+    // Center views (Reader Canvas <-> Library View)
     private let scrollView = NSScrollView()
     private let textView = ReaderTextView()
+    private let libraryView: LibraryView
 
     // Bottom dock
     private let dock = NSView()
+    private var dockHeightConstraint: NSLayoutConstraint?
     private let progressTrack = NSView()
+    private var progressTrackHeightConstraint: NSLayoutConstraint?
     private let progressFill = NSView()
     private var progressWidthConstraint: NSLayoutConstraint?
     private let speedPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -509,7 +605,13 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     private let voicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
 
     // State
+    private var viewMode: ViewMode = .reader
     private var currentDoc: SegmentedDocument?
+    private var renderedDocHash: String?
+    private var renderedFontSize: CGFloat = 0
+    private var renderedDarkAppearance: Bool?
+    private var lastRenderedActiveIndex: Int?
+    private var lastRenderedFinished: Bool = false
     private var lastHighlightedIndex: Int?
     private var lastManualScrollTime: Date = .distantPast
     private var currentFontSize: CGFloat
@@ -517,12 +619,12 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     private var pulseTimer: Timer?
     private var pulseDimmed = false
 
-    init(engine: TTSEngine) {
-        self.engine = engine
-        self.currentFontSize = CGFloat(engine.config.fontSize)
-        self.isAlwaysOnTop = engine.config.alwaysOnTop
+    init(session: ReadingSession) {
+        self.session = session
+        self.currentFontSize = CGFloat(session.engine.config.fontSize)
+        self.isAlwaysOnTop = session.engine.config.alwaysOnTop
 
-        let initialL10n = L10n(language: engine.config.resolvedLanguage)
+        let initialL10n = L10n(language: session.engine.config.resolvedLanguage)
 
         self.panel = ReaderPanel(
             contentRect: NSRect(x: 0, y: 0, width: 430, height: 520),
@@ -531,6 +633,18 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         self.effectView = AppearanceAwareEffectView()
+        self.libraryToggleButton = HoverIconButton(
+            symbolName: "books.vertical",
+            pointSize: 12.5,
+            weight: .medium,
+            tooltip: initialL10n.libraryTooltip
+        )
+        self.bookmarkButton = HoverIconButton(
+            symbolName: "bookmark",
+            pointSize: 12,
+            weight: .medium,
+            tooltip: initialL10n.saveToLibraryTooltip
+        )
         self.pinButton = HoverIconButton(
             symbolName: "pin.fill",
             pointSize: 12,
@@ -549,6 +663,18 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             weight: .semibold,
             tooltip: initialL10n.closeTooltip
         )
+        self.prevChapterButton = HoverIconButton(
+            symbolName: "chevron.left",
+            pointSize: 11,
+            weight: .semibold,
+            tooltip: initialL10n.prevChapterTooltip
+        )
+        self.nextChapterButton = HoverIconButton(
+            symbolName: "chevron.right",
+            pointSize: 11,
+            weight: .semibold,
+            tooltip: initialL10n.nextChapterTooltip
+        )
         self.prevButton = HoverIconButton(
             symbolName: "backward.fill",
             pointSize: 14,
@@ -561,6 +687,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             weight: .medium,
             tooltip: initialL10n.nextSentenceTooltip
         )
+        self.libraryView = LibraryView(library: session.library, l10n: initialL10n)
 
         super.init()
 
@@ -570,27 +697,49 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         restoreOrPositionFrame()
         applyLocalization()
         syncControlsFromConfig()
+        updateViewModeUI()
         refreshAppearanceColors()
     }
 
     // MARK: - Public API
 
-    func showAndPresent(document: SegmentedDocument) {
-        currentDoc = document
-        lastHighlightedIndex = nil
-        lastManualScrollTime = .distantPast
-        textView.setSegments(document.segments)
-
-        // Start synthesis before layout and presentation so background synthesis overlaps UI work,
-        // avoiding a redundant double full-document render when state transitions to .buffering(0).
-        engine.load(document: document)
-        if textView.textStorage?.string != document.displayText {
-            handleStateChange(engine.state)
-        }
-
-        scrollView.contentView.scroll(to: .zero)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+    func showLoadedDocument(_ loaded: LoadedDocument, autoPlay: Bool = true) {
+        viewMode = .reader
+        session.open(loaded, autoPlay: autoPlay)
+        updateViewModeUI()
         presentPanel()
+    }
+
+    func showAndPresent(document: SegmentedDocument) {
+        let loaded = LoadedDocument.single(
+            kind: .snippet,
+            title: DocumentLoader.deriveSnippetTitle(from: document.displayText),
+            author: nil,
+            fileURL: nil,
+            contentHash: document.contentHash,
+            document: document,
+            toc: []
+        )
+        showLoadedDocument(loaded, autoPlay: true)
+    }
+
+    func openFileURL(_ url: URL, autoPlay: Bool = true) {
+        do {
+            let loaded = try DocumentLoader.loadFile(at: url)
+            showLoadedDocument(loaded, autoPlay: autoPlay)
+        } catch {
+            showTransientError(error.localizedDescription)
+        }
+    }
+
+    func showLibrary(present: Bool = true) {
+        viewMode = .library
+        libraryView.setActiveItemID(session.activeLibraryItemID)
+        libraryView.reloadData()
+        updateViewModeUI()
+        if present {
+            presentPanel()
+        }
     }
 
     func refreshFromConfig() {
@@ -609,6 +758,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     }
 
     func closePanel() {
+        session.flushProgressNow()
+        activeTOCPopover?.performClose(nil)
         pulseTimer?.invalidate()
         pulseTimer = nil
         saveFrame()
@@ -641,6 +792,9 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         effectView.onAppearanceChange = { [weak self] in
             self?.refreshAppearanceColors()
         }
+        effectView.onFileDropped = { [weak self] url in
+            self?.openFileURL(url, autoPlay: true)
+        }
         panel.contentView = effectView
 
         panel.onKeyAction = { [weak self] event in
@@ -657,6 +811,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.wantsLayer = true
 
+        libraryToggleButton.translatesAutoresizingMaskIntoConstraints = false
+
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.wantsLayer = true
         statusDot.layer?.cornerRadius = 3.5
@@ -664,6 +820,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
         metaLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -676,20 +834,54 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         retryButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         retryButton.isHidden = true
 
-        for btn in [pinButton, moreButton, closeButton] {
+        for btn in [bookmarkButton, pinButton, moreButton, closeButton] {
             btn.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        actionDivider.translatesAutoresizingMaskIntoConstraints = false
+        actionDivider.wantsLayer = true
+
+        topBar.addSubview(libraryToggleButton)
         topBar.addSubview(statusDot)
         topBar.addSubview(titleLabel)
         topBar.addSubview(metaLabel)
         topBar.addSubview(retryButton)
+        topBar.addSubview(bookmarkButton)
+        topBar.addSubview(actionDivider)
         topBar.addSubview(pinButton)
         topBar.addSubview(moreButton)
         topBar.addSubview(closeButton)
 
         topDivider.translatesAutoresizingMaskIntoConstraints = false
         topDivider.wantsLayer = true
+
+        // --- Conditional Chapter Navigation Bar ---
+        chapterBar.translatesAutoresizingMaskIntoConstraints = false
+        chapterBar.wantsLayer = true
+
+        prevChapterButton.translatesAutoresizingMaskIntoConstraints = false
+        nextChapterButton.translatesAutoresizingMaskIntoConstraints = false
+
+        chapterTitleButton.translatesAutoresizingMaskIntoConstraints = false
+        chapterTitleButton.isBordered = false
+        chapterTitleButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        chapterTitleButton.contentTintColor = .secondaryLabelColor
+        chapterTitleButton.lineBreakMode = .byTruncatingTail
+        chapterTitleButton.alignment = .center
+        chapterTitleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        chapterCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        chapterCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        chapterCountLabel.textColor = .tertiaryLabelColor
+        chapterCountLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        chapterBar.addSubview(prevChapterButton)
+        chapterBar.addSubview(chapterTitleButton)
+        chapterBar.addSubview(chapterCountLabel)
+        chapterBar.addSubview(nextChapterButton)
+
+        chapterDivider.translatesAutoresizingMaskIntoConstraints = false
+        chapterDivider.wantsLayer = true
 
         // --- Center Reading Canvas ---
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -712,6 +904,10 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 0
         scrollView.documentView = textView
+
+        // --- Library View ---
+        libraryView.translatesAutoresizingMaskIntoConstraints = false
+        libraryView.isHidden = true
 
         // --- Bottom Progress Hairline + Control Dock ---
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
@@ -751,12 +947,23 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         effectView.addSubview(surfaceOverlay)
         effectView.addSubview(topBar)
         effectView.addSubview(topDivider)
+        effectView.addSubview(chapterBar)
+        effectView.addSubview(chapterDivider)
         effectView.addSubview(scrollView)
+        effectView.addSubview(libraryView)
         effectView.addSubview(progressTrack)
         effectView.addSubview(dock)
 
         let pw = progressFill.widthAnchor.constraint(equalToConstant: 0)
         progressWidthConstraint = pw
+        let chH = chapterBar.heightAnchor.constraint(equalToConstant: 0)
+        chapterBarHeightConstraint = chH
+        let chDivH = chapterDivider.heightAnchor.constraint(equalToConstant: 0)
+        chapterDividerHeightConstraint = chDivH
+        let dockH = dock.heightAnchor.constraint(equalToConstant: 58)
+        dockHeightConstraint = dockH
+        let trackH = progressTrack.heightAnchor.constraint(equalToConstant: 2)
+        progressTrackHeightConstraint = trackH
 
         NSLayoutConstraint.activate([
             // Surface overlay
@@ -765,7 +972,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             surfaceOverlay.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
             surfaceOverlay.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
 
-            // Top bar
+        // Top bar: Left = Status & Info, Right = All Actions
             topBar.topAnchor.constraint(equalTo: effectView.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
@@ -778,12 +985,13 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
             titleLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 8),
             titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 165),
 
-            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 7),
             metaLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryButton.leadingAnchor, constant: -6),
 
-            retryButton.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -6),
+            retryButton.trailingAnchor.constraint(equalTo: bookmarkButton.leadingAnchor, constant: -6),
             retryButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             closeButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
@@ -791,15 +999,30 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             closeButton.widthAnchor.constraint(equalToConstant: 26),
             closeButton.heightAnchor.constraint(equalToConstant: 26),
 
-            moreButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -4),
+            moreButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -3),
             moreButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             moreButton.widthAnchor.constraint(equalToConstant: 26),
             moreButton.heightAnchor.constraint(equalToConstant: 26),
 
-            pinButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -4),
+            pinButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -3),
             pinButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             pinButton.widthAnchor.constraint(equalToConstant: 26),
             pinButton.heightAnchor.constraint(equalToConstant: 26),
+
+            actionDivider.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -6),
+            actionDivider.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            actionDivider.widthAnchor.constraint(equalToConstant: 1),
+            actionDivider.heightAnchor.constraint(equalToConstant: 14),
+
+            libraryToggleButton.trailingAnchor.constraint(equalTo: actionDivider.leadingAnchor, constant: -6),
+            libraryToggleButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            libraryToggleButton.widthAnchor.constraint(equalToConstant: 26),
+            libraryToggleButton.heightAnchor.constraint(equalToConstant: 26),
+
+            bookmarkButton.trailingAnchor.constraint(equalTo: libraryToggleButton.leadingAnchor, constant: -3),
+            bookmarkButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            bookmarkButton.widthAnchor.constraint(equalToConstant: 26),
+            bookmarkButton.heightAnchor.constraint(equalToConstant: 26),
 
             // Top divider
             topDivider.topAnchor.constraint(equalTo: topBar.bottomAnchor),
@@ -807,17 +1030,52 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             topDivider.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
             topDivider.heightAnchor.constraint(equalToConstant: 1),
 
-            // Scroll view
-            scrollView.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            // Chapter bar (lightweight transparent bar with centered chapter title)
+            chapterBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            chapterBar.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            chapterBar.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            chH,
+
+            prevChapterButton.leadingAnchor.constraint(equalTo: chapterBar.leadingAnchor, constant: 12),
+            prevChapterButton.centerYAnchor.constraint(equalTo: chapterBar.centerYAnchor),
+            prevChapterButton.widthAnchor.constraint(equalToConstant: 22),
+            prevChapterButton.heightAnchor.constraint(equalToConstant: 22),
+
+            nextChapterButton.trailingAnchor.constraint(equalTo: chapterBar.trailingAnchor, constant: -12),
+            nextChapterButton.centerYAnchor.constraint(equalTo: chapterBar.centerYAnchor),
+            nextChapterButton.widthAnchor.constraint(equalToConstant: 22),
+            nextChapterButton.heightAnchor.constraint(equalToConstant: 22),
+
+            chapterCountLabel.trailingAnchor.constraint(equalTo: nextChapterButton.leadingAnchor, constant: -6),
+            chapterCountLabel.centerYAnchor.constraint(equalTo: chapterBar.centerYAnchor),
+
+            chapterTitleButton.centerXAnchor.constraint(equalTo: chapterBar.centerXAnchor),
+            chapterTitleButton.leadingAnchor.constraint(greaterThanOrEqualTo: prevChapterButton.trailingAnchor, constant: 8),
+            chapterTitleButton.trailingAnchor.constraint(lessThanOrEqualTo: chapterCountLabel.leadingAnchor, constant: -8),
+            chapterTitleButton.centerYAnchor.constraint(equalTo: chapterBar.centerYAnchor),
+
+            chapterDivider.topAnchor.constraint(equalTo: chapterBar.bottomAnchor),
+            chapterDivider.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            chapterDivider.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            chDivH,
+
+            // Scroll view (Reader)
+            scrollView.topAnchor.constraint(equalTo: chapterDivider.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: progressTrack.topAnchor),
+
+            // Library view
+            libraryView.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            libraryView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            libraryView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            libraryView.bottomAnchor.constraint(equalTo: progressTrack.topAnchor),
 
             // Progress track
             progressTrack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
             progressTrack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
             progressTrack.bottomAnchor.constraint(equalTo: dock.topAnchor),
-            progressTrack.heightAnchor.constraint(equalToConstant: 2),
+            trackH,
 
             progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
             progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
@@ -828,9 +1086,9 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             dock.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
             dock.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
             dock.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
-            dock.heightAnchor.constraint(equalToConstant: 58),
+            dockH,
 
-            // Left: speed (compact, naturally hugs label + chevron)
+            // Left: speed
             speedPopup.leadingAnchor.constraint(equalTo: dock.leadingAnchor, constant: 16),
             speedPopup.centerYAnchor.constraint(equalTo: dock.centerYAnchor),
             speedPopup.trailingAnchor.constraint(lessThanOrEqualTo: prevButton.leadingAnchor, constant: -8),
@@ -851,7 +1109,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             nextButton.widthAnchor.constraint(equalToConstant: 28),
             nextButton.heightAnchor.constraint(equalToConstant: 28),
 
-            // Right: voice (balanced 16pt inset matching left side)
+            // Right: voice
             voicePopup.trailingAnchor.constraint(equalTo: dock.trailingAnchor, constant: -16),
             voicePopup.centerYAnchor.constraint(equalTo: dock.centerYAnchor),
             voicePopup.leadingAnchor.constraint(greaterThanOrEqualTo: nextButton.trailingAnchor, constant: 8),
@@ -873,10 +1131,16 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         closeButton.toolTip = strings.closeTooltip
         prevButton.toolTip = strings.prevSentenceTooltip
         nextButton.toolTip = strings.nextSentenceTooltip
+        prevChapterButton.toolTip = strings.prevChapterTooltip
+        nextChapterButton.toolTip = strings.nextChapterTooltip
+        chapterTitleButton.toolTip = strings.tocTooltip
         speedPopup.toolTip = strings.speedTooltip
         voicePopup.toolTip = strings.voiceTooltip
         playPauseButton.applyLocalization(strings)
+        libraryView.applyLocalization(strings)
         applyPinState()
+        updateBookmarkButton()
+        updateViewModeUI()
     }
 
     private func rebuildVoiceMenu() {
@@ -904,8 +1168,17 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
     }
 
     private func wireActions() {
-        engine.onStateChange = { [weak self] state in
+        session.onSessionChanged = { [weak self] in
+            self?.handleSessionChanged()
+        }
+        session.onPlaybackStateChanged = { [weak self] state in
             self?.handleStateChange(state)
+        }
+        session.library.onChange = { [weak self] in
+            guard let self else { return }
+            self.libraryView.setActiveItemID(self.session.activeLibraryItemID)
+            self.libraryView.reloadData()
+            self.updateBookmarkButton()
         }
 
         textView.onClickSegment = { [weak self] index in
@@ -914,6 +1187,26 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         }
         textView.onKeyAction = { [weak self] event in
             self?.handleKeyDown(event) ?? false
+        }
+
+        libraryView.onSelectItem = { [weak self] item in
+            guard let self else { return }
+            let result = self.session.openLibraryItem(item, autoPlay: true)
+            switch result {
+            case .success:
+                self.viewMode = .reader
+                self.updateViewModeUI()
+            case .failure(let err):
+                self.showTransientError(err.localizedDescription)
+            }
+        }
+        libraryView.onRemoveItem = { [weak self] item in
+            guard let self else { return }
+            if self.session.activeLibraryItemID == item.id {
+                self.session.toggleBookmark()
+            } else {
+                self.session.library.removeItem(id: item.id)
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -929,6 +1222,21 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             name: NSTextView.didChangeSelectionNotification,
             object: textView
         )
+
+        libraryToggleButton.target = self
+        libraryToggleButton.action = #selector(onToggleLibraryView)
+
+        bookmarkButton.target = self
+        bookmarkButton.action = #selector(onToggleBookmark)
+
+        prevChapterButton.target = self
+        prevChapterButton.action = #selector(onPreviousChapter)
+
+        nextChapterButton.target = self
+        nextChapterButton.action = #selector(onNextChapter)
+
+        chapterTitleButton.target = self
+        chapterTitleButton.action = #selector(onShowTOC)
 
         playPauseButton.target = self
         playPauseButton.action = #selector(onPlayPause)
@@ -956,6 +1264,99 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
         voicePopup.target = self
         voicePopup.action = #selector(onVoiceChanged)
+    }
+
+    private func handleSessionChanged() {
+        let newDoc = session.currentDocument
+        let docChanged = newDoc?.contentHash != currentDoc?.contentHash || newDoc?.displayText != currentDoc?.displayText
+        currentDoc = newDoc
+        if let doc = newDoc {
+            if docChanged {
+                lastHighlightedIndex = nil
+                lastManualScrollTime = .distantPast
+                textView.setSegments(doc.segments)
+                renderTextAttributes(activeIndex: engine.state.activeIndex, finished: engine.state == .finished)
+                if let active = engine.state.activeIndex, active > 0 {
+                    scrollToSegmentIfAppropriate(active)
+                } else {
+                    scrollView.contentView.scroll(to: .zero)
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                }
+            }
+        }
+        libraryView.setActiveItemID(session.activeLibraryItemID)
+        updateBookmarkButton()
+        updateChapterBar()
+        updateViewModeUI()
+        handleStateChange(engine.state)
+    }
+
+    private func updateViewModeUI() {
+        let isLibrary = (viewMode == .library)
+        let hasDoc = session.hasActiveDocument
+
+        scrollView.isHidden = isLibrary
+        libraryView.isHidden = !isLibrary
+
+        if isLibrary {
+            libraryToggleButton.setSymbol("books.vertical.fill", pointSize: 12, weight: .medium)
+            libraryToggleButton.toolTip = hasDoc ? l10n.backToReaderTooltip : l10n.libraryTooltip
+            libraryToggleButton.isEnabled = hasDoc
+            libraryToggleButton.activeTint = .controlAccentColor
+            titleLabel.stringValue = l10n.libraryTitle
+            bookmarkButton.isHidden = true
+        } else {
+            libraryToggleButton.setSymbol("books.vertical", pointSize: 12, weight: .medium)
+            libraryToggleButton.toolTip = l10n.libraryTooltip
+            libraryToggleButton.isEnabled = true
+            libraryToggleButton.activeTint = nil
+            titleLabel.stringValue = session.loaded?.kind == .snippet ? "ReadPop" : session.documentTitle
+            bookmarkButton.isHidden = !hasDoc
+        }
+
+        let showDock = hasDoc
+        dock.isHidden = !showDock
+        progressTrack.isHidden = !showDock
+        dockHeightConstraint?.constant = showDock ? 58 : 0
+        progressTrackHeightConstraint?.constant = showDock ? 2 : 0
+
+        updateChapterBar()
+        updateMetaLabel()
+    }
+
+    private func updateChapterBar() {
+        let showBar = (viewMode == .reader) && session.hasNavigationBar
+        chapterBar.isHidden = !showBar
+        chapterDivider.isHidden = !showBar
+        chapterBarHeightConstraint?.constant = showBar ? 30 : 0
+        chapterDividerHeightConstraint?.constant = showBar ? 1 : 0
+        guard showBar else { return }
+
+        let multiChapter = session.chaptersCount > 1
+        prevChapterButton.isHidden = !multiChapter
+        nextChapterButton.isHidden = !multiChapter
+        chapterCountLabel.isHidden = !multiChapter
+        prevChapterButton.isEnabled = session.canGoPreviousChapter
+        nextChapterButton.isEnabled = session.canGoNextChapter
+        if multiChapter {
+            let pct = Int(round(Double(session.currentChapterIndex + 1) / Double(session.chaptersCount) * 100.0))
+            chapterCountLabel.stringValue = "\(pct)%"
+            chapterCountLabel.toolTip = "\(session.currentChapterIndex + 1) / \(session.chaptersCount)"
+        }
+        let chTitle = session.currentChapterTitle.isEmpty ? l10n.tocTooltip : session.currentChapterTitle
+        chapterTitleButton.title = "\(chTitle) ▾"
+    }
+
+    private func updateBookmarkButton() {
+        let saved = session.isBookmarked
+        bookmarkButton.setSymbol(saved ? "bookmark.fill" : "bookmark", pointSize: 12, weight: .medium)
+        bookmarkButton.activeTint = saved ? .controlAccentColor : nil
+        bookmarkButton.toolTip = saved ? l10n.savedInLibraryTooltip : l10n.saveToLibraryTooltip
+    }
+
+    private func showTransientError(_ message: String) {
+        metaLabel.stringValue = message
+        metaLabel.toolTip = message
     }
 
     // MARK: - Appearance & State Rendering
@@ -1001,12 +1402,20 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             topDivider.layer?.backgroundColor = isDark
                 ? NSColor.white.withAlphaComponent(0.09).cgColor
                 : NSColor.black.withAlphaComponent(0.08).cgColor
+            actionDivider.layer?.backgroundColor = isDark
+                ? NSColor.white.withAlphaComponent(0.14).cgColor
+                : NSColor.black.withAlphaComponent(0.11).cgColor
+            chapterBar.layer?.backgroundColor = NSColor.clear.cgColor
+            chapterDivider.layer?.backgroundColor = isDark
+                ? NSColor.white.withAlphaComponent(0.06).cgColor
+                : NSColor.black.withAlphaComponent(0.05).cgColor
             progressTrack.layer?.backgroundColor = isDark
                 ? NSColor.white.withAlphaComponent(0.10).cgColor
                 : NSColor.black.withAlphaComponent(0.08).cgColor
             progressFill.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
             statusDot.layer?.backgroundColor = dotColor.cgColor
         }
+        libraryView.refreshAppearance(isDark: isDark)
         renderTextAttributes(activeIndex: engine.state.activeIndex, finished: engine.state == .finished)
         textView.needsDisplay = true
     }
@@ -1053,6 +1462,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             updateHighlightAndScroll(activeIndex: idx, finished: false)
         }
 
+        updateChapterBar()
         updateMetaLabel()
     }
 
@@ -1118,17 +1528,147 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func makeBodyFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        if weight == .regular, let pingfang = NSFont(name: "PingFangSC-Regular", size: size) {
+            return pingfang
+        }
+        if weight == .semibold || weight == .bold, let pingfangSemi = NSFont(name: "PingFangSC-Semibold", size: size) {
+            return pingfangSemi
+        }
+        return NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    private func applyInlineStyle(
+        _ style: InlineStyleSpan.Style,
+        to storage: NSMutableAttributedString,
+        range: NSRange,
+        baseSize: CGFloat,
+        isDark: Bool
+    ) {
+        let len = storage.length
+        guard range.location >= 0, NSMaxRange(range) <= len, range.length > 0 else { return }
+
+        switch style {
+        case .bold:
+            storage.addAttribute(.font, value: makeBodyFont(size: baseSize, weight: .semibold), range: range)
+
+        case .italic:
+            let base = makeBodyFont(size: baseSize, weight: .regular)
+            let converted = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            let hasItalic = NSFontManager.shared.traits(of: converted).contains(.italicFontMask)
+            if hasItalic {
+                storage.addAttribute(.font, value: converted, range: range)
+            } else {
+                // PingFangSC has no native italic face; apply subtle typographic obliqueness instead.
+                storage.addAttribute(.obliqueness, value: CGFloat(0.16), range: range)
+            }
+
+        case .boldItalic:
+            let boldFont = makeBodyFont(size: baseSize, weight: .semibold)
+            let converted = NSFontManager.shared.convert(boldFont, toHaveTrait: .italicFontMask)
+            let hasItalic = NSFontManager.shared.traits(of: converted).contains(.italicFontMask)
+            storage.addAttribute(.font, value: hasItalic ? converted : boldFont, range: range)
+            if !hasItalic {
+                storage.addAttribute(.obliqueness, value: CGFloat(0.16), range: range)
+            }
+
+        case .code:
+            let mono = NSFont.monospacedSystemFont(ofSize: max(11, baseSize * 0.92), weight: .regular)
+            let bg = NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.065)
+            storage.addAttributes([.font: mono, .backgroundColor: bg], range: range)
+        }
+    }
+
+    private func buildBaseAttributedString(for doc: SegmentedDocument, baseColor: NSColor) -> NSMutableAttributedString {
+        let isDark = isDarkAppearance
+        let bodyFont = makeBodyFont(size: currentFontSize, weight: .regular)
+        textView.activeFont = bodyFont
+
+        let bodyPara = NSMutableParagraphStyle()
+        bodyPara.lineSpacing = round(currentFontSize * 0.52)
+        bodyPara.paragraphSpacing = round(currentFontSize * 0.72)
+        bodyPara.lineBreakMode = .byWordWrapping
+
+        let attributed = NSMutableAttributedString(
+            string: doc.displayText,
+            attributes: [
+                .font: bodyFont,
+                .paragraphStyle: bodyPara,
+                .foregroundColor: baseColor,
+            ]
+        )
+
+        let totalLen = attributed.length
+        for block in doc.blocks {
+            let range = block.displayRange
+            guard range.location >= 0, NSMaxRange(range) <= totalLen, range.length > 0 else { continue }
+
+            var blockFontSize = currentFontSize
+            switch block.kind {
+            case .heading(let level):
+                let scale: CGFloat
+                switch level {
+                case 1: scale = 1.38
+                case 2: scale = 1.22
+                case 3: scale = 1.10
+                default: scale = 1.04
+                }
+                blockFontSize = round(currentFontSize * scale)
+                let headingFont = makeBodyFont(size: blockFontSize, weight: .semibold)
+                let p = NSMutableParagraphStyle()
+                p.lineSpacing = round(blockFontSize * 0.36)
+                p.paragraphSpacingBefore = range.location == 0 ? 0 : round(currentFontSize * (level == 1 ? 1.1 : 0.85))
+                p.paragraphSpacing = round(currentFontSize * 0.55)
+                p.lineBreakMode = .byWordWrapping
+                attributed.addAttributes([.font: headingFont, .paragraphStyle: p], range: range)
+
+            case .blockquote:
+                let p = NSMutableParagraphStyle()
+                p.lineSpacing = round(currentFontSize * 0.50)
+                p.paragraphSpacing = round(currentFontSize * 0.72)
+                p.firstLineHeadIndent = 14
+                p.headIndent = 14
+                p.lineBreakMode = .byWordWrapping
+                attributed.addAttribute(.paragraphStyle, value: p, range: range)
+
+            case .listItem:
+                let p = NSMutableParagraphStyle()
+                p.lineSpacing = round(currentFontSize * 0.48)
+                p.paragraphSpacing = round(currentFontSize * 0.48)
+                p.firstLineHeadIndent = 2
+                p.headIndent = 18
+                p.lineBreakMode = .byWordWrapping
+                attributed.addAttribute(.paragraphStyle, value: p, range: range)
+
+            case .codeBlock:
+                let monoSize = max(11, round(currentFontSize * 0.88))
+                let mono = NSFont.monospacedSystemFont(ofSize: monoSize, weight: .regular)
+                let p = NSMutableParagraphStyle()
+                p.lineSpacing = round(monoSize * 0.35)
+                p.paragraphSpacing = round(currentFontSize * 0.72)
+                p.firstLineHeadIndent = 10
+                p.headIndent = 10
+                p.lineBreakMode = .byWordWrapping
+                let bg = NSColor.labelColor.withAlphaComponent(isDark ? 0.10 : 0.05)
+                attributed.addAttributes([.font: mono, .paragraphStyle: p, .backgroundColor: bg], range: range)
+
+            case .paragraph:
+                break
+            }
+
+            if case .codeBlock = block.kind {
+                continue
+            }
+            for span in block.inlineSpans {
+                applyInlineStyle(span.style, to: attributed, range: span.range, baseSize: blockFontSize, isDark: isDark)
+            }
+        }
+
+        return attributed
+    }
+
     private func renderTextAttributes(activeIndex: Int?, finished: Bool) {
         guard let doc = currentDoc else { return }
-
-        let font = NSFont(name: "PingFangSC-Regular", size: currentFontSize)
-            ?? NSFont.systemFont(ofSize: currentFontSize, weight: .regular)
-        textView.activeFont = font
-
-        let paraStyle = NSMutableParagraphStyle()
-        paraStyle.lineSpacing = round(currentFontSize * 0.52)
-        paraStyle.paragraphSpacing = round(currentFontSize * 0.72)
-        paraStyle.lineBreakMode = .byWordWrapping
 
         let upcomingColor = Self.dynamicInk(lightAlpha: 0.84, darkAlpha: 0.84)
         let finishedColor = Self.dynamicInk(lightAlpha: 0.72, darkAlpha: 0.74)
@@ -1137,52 +1677,91 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
         let baseColor: NSColor = finished ? finishedColor : upcomingColor
         textView.activeRange = activeIndex.flatMap { index in
-            finished ? nil : doc.segments[index].displayRange
+            guard !finished, index >= 0, index < doc.segments.count else { return nil }
+            return doc.segments[index].displayRange
         }
 
-        let fullRange = NSRange(location: 0, length: (doc.displayText as NSString).length)
-        if let storage = textView.textStorage, storage.string == doc.displayText {
-            // Update attributes in-place so active text selection survives sentence transitions.
+        let isDark = isDarkAppearance
+        let storage = textView.textStorage
+        let sameRenderedBase = storage != nil
+            && renderedDocHash == doc.contentHash
+            && abs(renderedFontSize - currentFontSize) < 0.01
+            && renderedDarkAppearance == isDark
+            && storage?.length == (doc.displayText as NSString).length
+
+        if sameRenderedBase, let storage {
+            // Fast O(1) incremental foreground color update that preserves active text selection
+            // and never rebuilds fonts/paragraphs on every sentence tick.
             storage.beginEditing()
-            storage.setAttributes([
-                .font: font,
-                .paragraphStyle: paraStyle,
-                .foregroundColor: baseColor,
-            ], range: fullRange)
-            if let active = activeIndex, !finished {
-                for seg in doc.segments {
-                    if seg.index < active {
-                        storage.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
-                    } else if seg.index == active {
-                        storage.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+            if finished {
+                if !lastRenderedFinished {
+                    storage.addAttribute(.foregroundColor, value: finishedColor, range: NSRange(location: 0, length: storage.length))
+                }
+            } else if let active = activeIndex {
+                if !lastRenderedFinished, let prev = lastRenderedActiveIndex {
+                    if prev != active {
+                        if active > prev {
+                            for i in prev..<active where i >= 0 && i < doc.segments.count {
+                                storage.addAttribute(.foregroundColor, value: readColor, range: doc.segments[i].displayRange)
+                            }
+                        } else {
+                            for i in (active + 1)...prev where i >= 0 && i < doc.segments.count {
+                                storage.addAttribute(.foregroundColor, value: upcomingColor, range: doc.segments[i].displayRange)
+                            }
+                        }
+                        if active >= 0 && active < doc.segments.count {
+                            storage.addAttribute(.foregroundColor, value: activeColor, range: doc.segments[active].displayRange)
+                        }
+                    }
+                } else {
+                    storage.addAttribute(.foregroundColor, value: upcomingColor, range: NSRange(location: 0, length: storage.length))
+                    for seg in doc.segments {
+                        if seg.index < active {
+                            storage.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
+                        } else if seg.index == active {
+                            storage.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+                        } else {
+                            break
+                        }
                     }
                 }
+            } else {
+                storage.addAttribute(.foregroundColor, value: upcomingColor, range: NSRange(location: 0, length: storage.length))
             }
             storage.endEditing()
+            lastRenderedActiveIndex = activeIndex
+            lastRenderedFinished = finished
             textView.needsDisplay = true
-        } else {
-            let attributed = NSMutableAttributedString(
-                string: doc.displayText,
-                attributes: [
-                    .font: font,
-                    .paragraphStyle: paraStyle,
-                    .foregroundColor: baseColor,
-                ]
-            )
+            return
+        }
 
-            if let active = activeIndex, !finished {
-                for seg in doc.segments {
-                    if seg.index < active {
-                        attributed.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
-                    } else if seg.index == active {
-                        attributed.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
-                    }
+        let attributed = buildBaseAttributedString(for: doc, baseColor: baseColor)
+        if let active = activeIndex, !finished {
+            for seg in doc.segments {
+                if seg.index < active {
+                    attributed.addAttribute(.foregroundColor, value: readColor, range: seg.displayRange)
+                } else if seg.index == active {
+                    attributed.addAttribute(.foregroundColor, value: activeColor, range: seg.displayRange)
+                } else {
+                    break
                 }
             }
-
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
-            textView.textStorage?.setAttributedString(attributed)
         }
+
+        let preserveSelection = renderedDocHash == doc.contentHash ? textView.selectedRanges : []
+        textView.textStorage?.setAttributedString(attributed)
+        if !preserveSelection.isEmpty {
+            textView.selectedRanges = preserveSelection
+        } else {
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+        }
+
+        renderedDocHash = doc.contentHash
+        renderedFontSize = currentFontSize
+        renderedDarkAppearance = isDark
+        lastRenderedActiveIndex = activeIndex
+        lastRenderedFinished = finished
+        textView.needsDisplay = true
     }
 
     private func scrollToSegmentIfAppropriate(_ index: Int) {
@@ -1192,8 +1771,8 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
 
-        layoutManager.ensureLayout(for: textContainer)
         let segRange = doc.segments[index].displayRange
+        layoutManager.ensureLayout(forCharacterRange: segRange)
         let glyphRange = layoutManager.glyphRange(forCharacterRange: segRange, actualCharacterRange: nil)
         var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
         rect.origin.y += textView.textContainerInset.height
@@ -1282,6 +1861,42 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
 
     @objc private func handleSelectionDidChange() {
         updateMetaLabel()
+    }
+
+    @objc private func onToggleLibraryView() {
+        if viewMode == .library {
+            guard session.hasActiveDocument else { return }
+            viewMode = .reader
+            updateViewModeUI()
+        } else {
+            showLibrary(present: false)
+        }
+    }
+
+    @objc private func onToggleBookmark() {
+        session.toggleBookmark()
+    }
+
+    @objc private func onPreviousChapter() {
+        session.previousChapter(autoPlay: true)
+    }
+
+    @objc private func onNextChapter() {
+        session.nextChapter(autoPlay: true)
+    }
+
+    @objc private func onShowTOC() {
+        let entries = session.toc
+        guard !entries.isEmpty else { return }
+        activeTOCPopover?.performClose(nil)
+        activeTOCPopover = TOCPopoverController.show(
+            entries: entries,
+            activeChapterIndex: session.currentChapterIndex,
+            searchPlaceholder: l10n.tocSearchPlaceholder,
+            relativeTo: chapterTitleButton
+        ) { [weak self] entry in
+            self?.session.jumpToTOCEntry(entry, autoPlay: true)
+        }
     }
 
     @objc private func onPlayPause() {
@@ -1504,10 +2119,19 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         if mods.contains(.command) {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "c":
+                guard viewMode == .reader else { return false }
                 copySelectionOrCurrentSentence()
                 return true
             case "a":
+                guard viewMode == .reader else { return false }
                 textView.selectAll(nil)
+                return true
+            case "d":
+                guard viewMode == .reader, session.hasActiveDocument else { return true }
+                onToggleBookmark()
+                return true
+            case "l":
+                onToggleLibraryView()
                 return true
             case "w", "q":
                 onClose()
@@ -1530,31 +2154,62 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
             }
         }
 
+        if mods.contains(.option), viewMode == .reader, session.chaptersCount > 1 {
+            switch event.keyCode {
+            case 123: // Option + Left -> Previous Chapter
+                onPreviousChapter()
+                return true
+            case 124: // Option + Right -> Next Chapter
+                onNextChapter()
+                return true
+            default:
+                break
+            }
+        }
+
         switch event.keyCode {
         case 49: // Space
+            guard session.hasActiveDocument else { return false }
             onPlayPause()
             return true
         case 53: // Esc
+            if viewMode == .library {
+                if libraryView.isSearchActiveAndNonEmpty {
+                    libraryView.clearSearchAndDefocus()
+                    return true
+                }
+                if session.hasActiveDocument {
+                    viewMode = .reader
+                    updateViewModeUI()
+                    return true
+                }
+            }
             onClose()
             return true
         case 123: // Left arrow
+            guard viewMode == .reader, session.hasActiveDocument else { return false }
             onPrevious()
             return true
         case 124: // Right arrow
+            guard viewMode == .reader, session.hasActiveDocument else { return false }
             onNext()
             return true
         case 126: // Up arrow
+            guard viewMode == .reader, session.hasActiveDocument else { return false }
             lastManualScrollTime = .distantPast
             engine.previousParagraph()
             return true
         case 125: // Down arrow
+            guard viewMode == .reader, session.hasActiveDocument else { return false }
             lastManualScrollTime = .distantPast
             engine.nextParagraph()
             return true
         case 33: // [
+            guard session.hasActiveDocument else { return false }
             stepSpeed(delta: -1)
             return true
         case 30: // ]
+            guard session.hasActiveDocument else { return false }
             stepSpeed(delta: 1)
             return true
         default:

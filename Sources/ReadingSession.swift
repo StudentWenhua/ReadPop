@@ -1,0 +1,484 @@
+import Foundation
+
+@MainActor
+final class ReadingSession {
+    let engine: TTSEngine
+    let library: LibraryStore
+
+    var onSessionChanged: (() -> Void)?
+    var onPlaybackStateChanged: ((PlaybackState) -> Void)?
+    var onError: ((String) -> Void)?
+
+    private(set) var loaded: LoadedDocument?
+    private(set) var currentChapterIndex: Int = 0
+    private(set) var currentDocument: SegmentedDocument?
+    private(set) var activeLibraryItemID: UUID?
+
+    private var chapterCache: [Int: SegmentedDocument] = [:]
+    private var preParseTask: Task<Void, Never>?
+    private var progressSaveTask: Task<Void, Never>?
+    private var isAdvancingChapter = false
+
+    init(engine: TTSEngine, library: LibraryStore) {
+        self.engine = engine
+        self.library = library
+        self.engine.onStateChange = { [weak self] state in
+            self?.handleEngineStateChange(state)
+        }
+    }
+
+    // MARK: - Computed Properties
+
+    var hasActiveDocument: Bool {
+        loaded != nil && currentDocument != nil
+    }
+
+    var isBookmarked: Bool {
+        guard let id = activeLibraryItemID else { return false }
+        return library.item(withID: id) != nil
+    }
+
+    var documentTitle: String {
+        loaded?.title ?? "ReadPop"
+    }
+
+    var chaptersCount: Int {
+        guard let loaded else { return 0 }
+        switch loaded {
+        case .epub(let book, _, _): return book.spine.count
+        case .single: return 1
+        }
+    }
+
+    var toc: [TOCEntry] {
+        guard let loaded else { return [] }
+        switch loaded {
+        case .epub(let book, _, _): return book.toc
+        case .single(_, _, _, _, _, _, let toc): return toc
+        }
+    }
+
+    var hasNavigationBar: Bool {
+        chaptersCount > 1 || toc.count > 1
+    }
+
+    var currentChapterTitle: String {
+        guard let loaded else { return "" }
+        switch loaded {
+        case .epub(let book, _, _):
+            if currentChapterIndex >= 0, currentChapterIndex < book.spine.count {
+                if let t = book.spine[currentChapterIndex].title, !t.isEmpty {
+                    return t
+                }
+            }
+            return "Chapter \(currentChapterIndex + 1)"
+        case .single(_, let title, _, _, _, _, let toc):
+            if let activeSeg = engine.state.activeIndex,
+               let doc = currentDocument,
+               !toc.isEmpty {
+                var matchedTitle: String?
+                for entry in toc {
+                    if let anchor = entry.anchor,
+                       let segIdx = doc.anchorToSegment[anchor],
+                       segIdx <= activeSeg {
+                        matchedTitle = entry.title
+                    }
+                }
+                if let matchedTitle { return matchedTitle }
+            }
+            return toc.first?.title ?? title
+        }
+    }
+
+    var canGoPreviousChapter: Bool {
+        chaptersCount > 1 && currentChapterIndex > 0
+    }
+
+    var canGoNextChapter: Bool {
+        chaptersCount > 1 && currentChapterIndex + 1 < chaptersCount
+    }
+
+    // MARK: - Opening Documents
+
+    /// Opens a loaded document strictly into the Reader view.
+    /// Does NOT auto-add to Library; if already saved in Library, resumes its saved position.
+    func open(
+        _ newLoaded: LoadedDocument,
+        startChapter: Int? = nil,
+        startSegment: Int? = nil,
+        autoPlay: Bool = true
+    ) {
+        flushProgressNow()
+        preParseTask?.cancel()
+        preParseTask = nil
+        chapterCache.removeAll()
+
+        let existing = library.findItem(fileURL: newLoaded.fileURL, contentHash: newLoaded.contentHash)
+        loaded = newLoaded
+        activeLibraryItemID = existing?.id
+
+        let targetChapter = startChapter ?? existing?.chapterIndex ?? 0
+        let targetSegment = startSegment ?? existing?.segmentIndex ?? 0
+        let fallbackSnippet = (startSegment == nil) ? existing?.segmentSnippet : nil
+
+        switch newLoaded {
+        case .single(_, _, _, _, _, let doc, _):
+            currentChapterIndex = 0
+            currentDocument = doc
+            let resolvedSeg = resolveStartSegment(
+                in: doc,
+                requestedIndex: targetSegment,
+                fallbackSnippet: fallbackSnippet
+            )
+            engine.load(document: doc, startIndex: resolvedSeg, autoPlay: autoPlay)
+            onSessionChanged?()
+
+        case .epub(let book, _, _):
+            let clampedChapter = max(0, min(book.spine.count - 1, targetChapter))
+            if !loadEPUBChapter(
+                book: book,
+                startingAt: clampedChapter,
+                direction: 1,
+                requestedSegment: targetSegment,
+                fallbackSnippet: fallbackSnippet,
+                autoPlay: autoPlay
+            ) {
+                // If scanning forward from saved chapter found only blank trailing pages, try from 0.
+                if clampedChapter > 0 {
+                    _ = loadEPUBChapter(
+                        book: book,
+                        startingAt: 0,
+                        direction: 1,
+                        requestedSegment: 0,
+                        fallbackSnippet: nil,
+                        autoPlay: autoPlay
+                    )
+                }
+            }
+        }
+    }
+
+    /// Opens a saved item from the Library.
+    @discardableResult
+    func openLibraryItem(_ item: LibraryItem, autoPlay: Bool = true) -> Result<Void, Error> {
+        do {
+            if item.kind == .snippet {
+                guard let text = library.loadSnippetText(for: item), !text.isEmpty else {
+                    return .failure(DocumentLoadError.fileNotFound(item.title))
+                }
+                let loadedSnippet = try DocumentLoader.loadSnippet(text, title: item.title)
+                open(loadedSnippet, startChapter: 0, startSegment: item.segmentIndex, autoPlay: autoPlay)
+                activeLibraryItemID = item.id
+                onSessionChanged?()
+                return .success(())
+            }
+
+            guard let url = library.resolveReadableFileURL(for: item) else {
+                return .failure(DocumentLoadError.fileNotFound(item.title))
+            }
+            let loadedFile = try DocumentLoader.loadFile(at: url)
+            open(loadedFile, startChapter: item.chapterIndex, startSegment: item.segmentIndex, autoPlay: autoPlay)
+            activeLibraryItemID = item.id
+            onSessionChanged?()
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: - Chapter & TOC Navigation
+
+    func nextChapter(autoPlay: Bool = true) {
+        guard case .epub(let book, _, _) = loaded else { return }
+        guard currentChapterIndex + 1 < book.spine.count else { return }
+        flushProgressNow()
+        _ = loadEPUBChapter(
+            book: book,
+            startingAt: currentChapterIndex + 1,
+            direction: 1,
+            requestedSegment: 0,
+            fallbackSnippet: nil,
+            autoPlay: autoPlay
+        )
+    }
+
+    func previousChapter(autoPlay: Bool = true) {
+        guard case .epub(let book, _, _) = loaded else { return }
+        guard currentChapterIndex > 0 else { return }
+        flushProgressNow()
+        _ = loadEPUBChapter(
+            book: book,
+            startingAt: currentChapterIndex - 1,
+            direction: -1,
+            requestedSegment: 0,
+            fallbackSnippet: nil,
+            autoPlay: autoPlay
+        )
+    }
+
+    func jumpToTOCEntry(_ entry: TOCEntry, autoPlay: Bool = true) {
+        guard let loaded else { return }
+        flushProgressNow()
+
+        switch loaded {
+        case .single(_, _, _, _, _, let doc, _):
+            let segIdx = entry.anchor.flatMap { doc.anchorToSegment[$0] } ?? 0
+            engine.jumpTo(index: segIdx, autoPlay: autoPlay)
+            onSessionChanged?()
+
+        case .epub(let book, _, _):
+            if entry.chapterIndex == currentChapterIndex, let doc = currentDocument {
+                let segIdx = entry.anchor.flatMap { doc.anchorToSegment[$0] } ?? 0
+                engine.jumpTo(index: segIdx, autoPlay: autoPlay)
+                onSessionChanged?()
+                return
+            }
+            _ = loadEPUBChapter(
+                book: book,
+                startingAt: entry.chapterIndex,
+                direction: 1,
+                requestedSegment: 0,
+                fallbackSnippet: nil,
+                targetAnchor: entry.anchor,
+                autoPlay: autoPlay
+            )
+        }
+    }
+
+    // MARK: - Bookmarking (Explicit Only)
+
+    func toggleBookmark() {
+        if let existingID = activeLibraryItemID, library.item(withID: existingID) != nil {
+            progressSaveTask?.cancel()
+            progressSaveTask = nil
+            library.removeItem(id: existingID)
+            activeLibraryItemID = nil
+            onSessionChanged?()
+            return
+        }
+
+        guard let loaded, let doc = currentDocument else { return }
+        let segIdx = currentSegmentIndex(in: doc)
+        let progress = computeOverallProgress(segmentIndex: segIdx, totalSegments: doc.segments.count)
+        let snippetPreview = segmentPreview(in: doc, at: segIdx)
+
+        let saved = library.addItem(
+            kind: loaded.kind,
+            title: loaded.title,
+            author: loaded.author,
+            fileURL: loaded.fileURL,
+            snippetText: loaded.kind == .snippet ? doc.displayText : nil,
+            contentHash: loaded.contentHash,
+            chapterIndex: currentChapterIndex,
+            totalChapters: max(1, chaptersCount),
+            chapterTitle: chaptersCount > 1 ? currentChapterTitle : nil,
+            segmentIndex: segIdx,
+            totalSegments: max(1, doc.segments.count),
+            segmentSnippet: snippetPreview,
+            progress: progress
+        )
+        activeLibraryItemID = saved.id
+        onSessionChanged?()
+    }
+
+    func flushProgressNow() {
+        progressSaveTask?.cancel()
+        progressSaveTask = nil
+        persistProgressIfBookmarked()
+    }
+
+    // MARK: - Internal Chapter Loading & Engine State
+
+    @discardableResult
+    private func loadEPUBChapter(
+        book: EPUBBook,
+        startingAt startIdx: Int,
+        direction: Int,
+        requestedSegment: Int,
+        fallbackSnippet: String?,
+        targetAnchor: String? = nil,
+        autoPlay: Bool
+    ) -> Bool {
+        var idx = max(0, min(book.spine.count - 1, startIdx))
+        let step = direction >= 0 ? 1 : -1
+
+        while idx >= 0 && idx < book.spine.count {
+            let doc: SegmentedDocument
+            if let cached = chapterCache[idx] {
+                doc = cached
+            } else {
+                do {
+                    doc = try EPUBParser.parseChapter(book: book, at: idx)
+                    chapterCache[idx] = doc
+                } catch {
+                    idx += step
+                    continue
+                }
+            }
+
+            if !doc.segments.isEmpty {
+                currentChapterIndex = idx
+                currentDocument = doc
+                evictDistantChapters(around: idx)
+
+                let resolvedSeg: Int
+                if let anchor = targetAnchor, let anchorSeg = doc.anchorToSegment[anchor] {
+                    resolvedSeg = anchorSeg
+                } else if idx == startIdx {
+                    resolvedSeg = resolveStartSegment(
+                        in: doc,
+                        requestedIndex: requestedSegment,
+                        fallbackSnippet: fallbackSnippet
+                    )
+                } else {
+                    resolvedSeg = 0
+                }
+
+                engine.load(document: doc, startIndex: resolvedSeg, autoPlay: autoPlay)
+                preParseNextChapter(book: book, after: idx)
+                scheduleDebouncedProgressSave()
+                onSessionChanged?()
+                return true
+            }
+            idx += step
+        }
+
+        return false
+    }
+
+    private func preParseNextChapter(book: EPUBBook, after index: Int) {
+        preParseTask?.cancel()
+        let nextIdx = index + 1
+        guard nextIdx < book.spine.count, chapterCache[nextIdx] == nil else { return }
+        let bookCopy = book
+        preParseTask = Task.detached(priority: .utility) { [weak self] in
+            guard let parsed = try? EPUBParser.parseChapter(book: bookCopy, at: nextIdx) else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                if case .epub(let activeBook, _, _) = self.loaded, activeBook.opfPath == bookCopy.opfPath {
+                    self.chapterCache[nextIdx] = parsed
+                }
+            }
+        }
+    }
+
+    private func evictDistantChapters(around center: Int) {
+        for key in chapterCache.keys where abs(key - center) > 2 {
+            chapterCache.removeValue(forKey: key)
+        }
+    }
+
+    private func handleEngineStateChange(_ state: PlaybackState) {
+        if state == .finished, !isAdvancingChapter, case .epub(let book, _, _) = loaded {
+            if currentChapterIndex + 1 < book.spine.count {
+                isAdvancingChapter = true
+                let advanced = loadEPUBChapter(
+                    book: book,
+                    startingAt: currentChapterIndex + 1,
+                    direction: 1,
+                    requestedSegment: 0,
+                    fallbackSnippet: nil,
+                    autoPlay: true
+                )
+                isAdvancingChapter = false
+                if advanced {
+                    return
+                }
+            }
+        }
+
+        if activeLibraryItemID != nil {
+            switch state {
+            case .playing, .paused, .finished:
+                scheduleDebouncedProgressSave()
+            default:
+                break
+            }
+        }
+
+        onPlaybackStateChanged?(state)
+    }
+
+    private func scheduleDebouncedProgressSave() {
+        guard activeLibraryItemID != nil else { return }
+        progressSaveTask?.cancel()
+        progressSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.persistProgressIfBookmarked()
+        }
+    }
+
+    private func persistProgressIfBookmarked() {
+        guard let id = activeLibraryItemID,
+              library.item(withID: id) != nil,
+              let doc = currentDocument else {
+            return
+        }
+        let segIdx = currentSegmentIndex(in: doc)
+        let progress = computeOverallProgress(segmentIndex: segIdx, totalSegments: doc.segments.count)
+        let snippetPreview = segmentPreview(in: doc, at: segIdx)
+
+        library.updateProgress(
+            id: id,
+            chapterIndex: currentChapterIndex,
+            totalChapters: max(1, chaptersCount),
+            chapterTitle: chaptersCount > 1 ? currentChapterTitle : nil,
+            segmentIndex: segIdx,
+            totalSegments: max(1, doc.segments.count),
+            segmentSnippet: snippetPreview,
+            progress: progress
+        )
+    }
+
+    private func currentSegmentIndex(in doc: SegmentedDocument) -> Int {
+        guard !doc.segments.isEmpty else { return 0 }
+        if engine.state == .finished {
+            return doc.segments.count - 1
+        }
+        if let active = engine.state.activeIndex {
+            return max(0, min(doc.segments.count - 1, active))
+        }
+        return 0
+    }
+
+    private func computeOverallProgress(segmentIndex: Int, totalSegments: Int) -> Double {
+        let segRatio = totalSegments > 0
+            ? Double(min(segmentIndex + 1, totalSegments)) / Double(totalSegments)
+            : 0
+        let totalCh = max(1, chaptersCount)
+        if totalCh <= 1 {
+            return segRatio
+        }
+        return (Double(currentChapterIndex) + segRatio) / Double(totalCh)
+    }
+
+    private func segmentPreview(in doc: SegmentedDocument, at index: Int) -> String? {
+        guard index >= 0, index < doc.segments.count else { return nil }
+        let trimmed = doc.segments[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(80))
+    }
+
+    private func resolveStartSegment(
+        in doc: SegmentedDocument,
+        requestedIndex: Int,
+        fallbackSnippet: String?
+    ) -> Int {
+        guard !doc.segments.isEmpty else { return 0 }
+        let clamped = max(0, min(doc.segments.count - 1, requestedIndex))
+        if let snippet = fallbackSnippet, !snippet.isEmpty {
+            let currentAtIdx = doc.segments[clamped].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if currentAtIdx.hasPrefix(snippet) || snippet.hasPrefix(currentAtIdx) {
+                return clamped
+            }
+            // If file was edited externally, locate the sentence matching the saved snippet prefix.
+            let probe = String(snippet.prefix(32))
+            if probe.count >= 6,
+               let matched = doc.segments.first(where: { $0.text.contains(probe) }) {
+                return matched.index
+            }
+        }
+        return clamped
+    }
+}

@@ -52,12 +52,21 @@ TEST_BIN="$WORK_DIR/readpop_unit_tests"
     -warnings-as-errors \
     -framework AppKit \
     -framework AVFoundation \
+    -framework UniformTypeIdentifiers \
+    -lcompression \
+    -lxml2 \
     -o "$TEST_BIN" \
     "$ROOT_DIR/Sources/Localization.swift" \
     "$ROOT_DIR/Sources/Config.swift" \
     "$ROOT_DIR/Sources/TextSegmenter.swift" \
+    "$ROOT_DIR/Sources/ZipArchive.swift" \
+    "$ROOT_DIR/Sources/EPUBParser.swift" \
+    "$ROOT_DIR/Sources/MarkdownParser.swift" \
+    "$ROOT_DIR/Sources/DocumentLoader.swift" \
+    "$ROOT_DIR/Sources/LibraryStore.swift" \
     "$ROOT_DIR/Sources/TTSProviders.swift" \
     "$ROOT_DIR/Sources/TTSEngine.swift" \
+    "$ROOT_DIR/Sources/ReadingSession.swift" \
     "$ROOT_DIR/Sources/CLIDispatcher.swift" \
     "$ROOT_DIR/tests/UnitTests.swift"
 

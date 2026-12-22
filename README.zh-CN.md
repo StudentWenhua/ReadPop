@@ -21,7 +21,7 @@
   <img src="docs/assets/dark.png" alt="ReadPop 深色模式" width="375" />
 </p>
 
-**ReadPop** 是一款约 770 KB 的纯原生 Swift / AppKit macOS 全局划词跟读工具。无 Electron 臃肿体积、无 Python 启动器、无后台常驻、无订阅付费——在任意软件里选中文字，按 **`Control + S`** 立刻弹出悬浮跟读窗，逐句视觉居中高亮，点哪句读哪句，听完按 **`Esc`** 彻底退出。
+**ReadPop** 是一款极轻量的纯原生 Swift / AppKit macOS 听读工具。无 Electron 臃肿体积、无 Python 启动器、无后台常驻、无订阅付费——在任意软件里选中文字或在 Finder 选中文件（`.epub` / `.md` / 各类纯文本），按 **`Control + S`** 立刻弹出悬浮跟读窗，逐句视觉居中高亮，随时按 **`⌘D`** 加入内置「**资料库**」自动记忆章节与句子进度，听完按 **`Esc`** 彻底退出。
 
 ---
 
@@ -43,13 +43,13 @@ cd ReadPop
 export PATH="$HOME/.local/bin:$PATH"  # 让当前终端能找到 readpop
 ```
 
-`install.sh` 会自动本地编译 `ReadPop.app`、软链 `~/.local/bin/readpop`、注册两个 macOS 快速操作服务、**自动绑定 `Control + S`（`⌃S`，划词朗读）与 `Control + Shift + S`（`⌃⇧S`，剪贴板朗读）**，并执行 `readpop --doctor` 自检确认就绪。
+`install.sh` 会自动本地编译 `~/Applications/ReadPop.app`、软链 `~/.local/bin/readpop`、注册原生 macOS 服务与文档类型（`LSHandlerRank = Alternate`，不劫持默认打开方式）、**自动绑定 `Control + S`（`⌃S`，选字/选文件朗读）与 `Control + Shift + S`（`⌃⇧S`，剪贴板文字/文件朗读）**，并执行 `readpop --doctor` 自检确认就绪。
 
 ### 2. 怎么用？
 
-1. 在**任意软件**（浏览器、Obsidian、VS Code、备忘录、PDF 等）中**选中文字按 `Control + S`（`⌃S`）**——或**复制文字后按 `Control + Shift + S`（`⌃⇧S`）**直接朗读剪贴板。
+1. 在**任意软件**中**选中文字**或在 Finder **选中文件**（`.epub`、`.md`、纯文本）按 **`Control + S`（`⌃S`）**——或**复制文字 / 文件后按 `Control + Shift + S`（`⌃⇧S`）**直接朗读剪贴板；也支持直接拖入文件、Finder「打开方式」，或通过 Spotlight 打开 **ReadPop** 浏览「资料库」。
 2. 悬浮跟读窗即刻弹出并开始朗读。
-3. 按 **`空格`** 暂停/继续、**点击任意句子**直接跳转、按 **`[` / `]`** 调 `0.5×`–`3.0×` 倍速、点顶栏 **`⋯`** 调字号（`12–28 pt`）/切界面语言/打开配置，听完按 **`Esc`** 彻底关闭、后台零残留。
+3. 按 **`空格`** 暂停/继续、**点击任意句子**直接跳转、按 **`⌘D`** 加入/移出「资料库」（自动续播上次章节与句子）、按 **`⌘L`** 切换资料库、按 **`[` / `]`** 调 `0.5×`–`3.0×` 倍速、点顶栏 **`⋯`** 调字号（`12–28 pt`）/切界面语言/打开配置，听完按 **`Esc`** 彻底关闭、后台零残留。
 
 > [!NOTE]
 > **如果刚装完在当前已打开的软件里按 `⌃S` 或 `⌃⇧S` 暂未触发**：切换一次窗口或重开该软件，让 macOS 刷新已注册的服务快捷键即可。若遇到某些 Electron 面板或特殊 PDF 阅读器未将选区传给系统服务，复制文字后直接按 **`Control + Shift + S`（`⌃⇧S`）**（或在终端运行 `readpop --clipboard`）即可朗读剪贴板。
@@ -94,6 +94,7 @@ readpop --bind-shortcut "control+shift+l" --clipboard
 
 ## 核心特性
 
+- **EPUB / Markdown / 纯文本长资料阅读与自包含资料库**：零第三方依赖纯 Swift 实现 EPUB 2/3 及 Apple Books 解包 `.epub/` 解析（基于系统 `Compression` 按需懒解压 + `libxml2`），原生富文本排版、可搜索层级目录 Popover、跨章自动连播与内置「**资料库**」（`⌘L` / Spotlight 直达），仅手动按 `⌘D` 收藏时保存独立副本，原文件移动或删除后依然稳定续播。
 - **纯原生 macOS 质感**：基于 `NSPanel` 与 `NSVisualEffectView` 打造，浅/深色外观动态适配、无 Dock 图标打扰（`LSUIElement`）、自动记忆窗口位置与置顶状态；顶栏极简 **`⋯`** 菜单支持调字号、即时切换 **8 种界面语言**（英 / 简中 / 繁中 / 日 / 韩 / 西 / 法 / 德）与直达配置文件。
 - **零抖动居中跟读**：保留自然段落排版，已读内容温和退暗、当前句采用逐行视觉居中的圆角胶囊高亮（多行长句同样不漏行、不重排），鼠标悬停预览句界，手动滚轮翻看时自动礼让。
 - **直觉化真实播控**：基于 `AVAudioPlayer` 实现瞬时 `空格` 暂停与续播、点哪句读哪句、逐句/逐段步进、`0.5×`–`3.0×` 实时变速、全语言统一极简音色名（`Emma (EN)`、`Yunxi (ZH)`、`Nanami (JA)` 等）与并行预取无缝衔接。
@@ -128,7 +129,9 @@ readpop --doctor                              # 人类可读的环境自检报�
 readpop --doctor --json                       # 供 Agent / 脚本解析的 JSON 自检报告
 readpop --bind-shortcut "control+l"           # 命令行一键修改划词全局快捷键
 readpop --bind-shortcut "control+shift+l" --clipboard  # 修改剪贴板全局快捷键
-readpop --clipboard                           # 直接朗读当前剪贴板内容
+readpop book.epub                             # 直接朗读本地 EPUB / Markdown / 纯文本文件
+readpop --library                             # 直接打开资料库视图
+readpop --clipboard                           # 直接朗读当前剪贴板文字或文件
 readpop --text "直接朗读这段文字。"             # 直接传入文本朗读
 echo "管道文本测试。" | readpop                 # 从标准输入读取（为空时回退剪贴板）
 readpop --stop                                # 停止朗读并关闭悬浮窗
@@ -143,17 +146,20 @@ readpop --version                             # 查看版本
 
 | 快捷键 | 功能 |
 | :--- | :--- |
-| `Control + S` *（全局）* | 呼出并朗读选中内容 / 切换至新选区 / 同段文字暂停与继续 |
-| `Control + Shift + S` *（全局）* | 随时随地朗读当前剪贴板内容（无需选中文字） |
+| `Control + S` *（全局）* | 呼出并朗读选中文字或 Finder 选中文件 / 切换新内容 / 同内容暂停与继续 |
+| `Control + Shift + S` *（全局）* | 随时随地朗读当前剪贴板里的文字或文件 |
 | `空格` | 暂停 / 继续 |
 | 点击任意句子 | 立即跳转到该句朗读 |
 | 拖选 / 双击 + `⌘C` | 自由选中并复制文字（未选字时按 `⌘C` 复制当前高亮句，`⌘A` 全选） |
+| `⌘D` | 将当前文档或摘录加入 / 移出资料库 |
+| `⌘L` | 在朗读页与资料库间切换（切换不打断播放） |
 | `←` / `→` | 上一句（当前句播放超 1.8 秒先重听本句） / 下一句 |
 | `↑` / `↓` | 上一段 / 下一段 |
+| `⌥←` / `⌥→` | 上一章 / 下一章（多章节 EPUB） |
 | `[` / `]` | 降速 / 加速（`0.5×` – `3.0×`，步进 `0.25×`） |
 | `⌘+` / `⌘-` / `⌘0` | 放大 / 缩小 / 重置字号（`12–28 pt`） |
 | `⌘,` | 打开 `~/.config/readpop/config.json` |
-| `Esc` / `⌘W` / `⌘Q` | 停止朗读并关闭窗口 |
+| `Esc` / `⌘W` / `⌘Q` | 从资料库返回朗读页（`Esc`），或停止朗读并关闭窗口 |
 
 ---
 
@@ -211,8 +217,9 @@ readpop --version                             # 查看版本
 ## 卸载
 
 ```bash
-./scripts/uninstall.sh                 # 卸载程序与系统服务（保留 ~/.config/readpop 配置）
-./scripts/uninstall.sh --purge-config  # 连同个人配置一并彻底删除
+./scripts/uninstall.sh                  # 卸载程序与系统服务（保留配置与资料库）
+./scripts/uninstall.sh --purge-config   # 连同 ~/.config/readpop 一并删除
+./scripts/uninstall.sh --purge-library  # 连同 ~/Library/Application Support/ReadPop 资料库一并删除
 ```
 
 ## 本地开发与测试

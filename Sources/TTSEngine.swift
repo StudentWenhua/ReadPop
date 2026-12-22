@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 
@@ -92,6 +93,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private(set) var state: PlaybackState = .idle {
         didSet {
             if oldValue != state {
+                updateIdleSleepAssertion(for: state)
                 onStateChange?(state)
             }
         }
@@ -107,6 +109,8 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private var watchdogLastTime: TimeInterval = 0
     private var watchdogLastProgressAt: Date = .distantPast
     private var pendingJumpTask: Task<Void, Never>?
+    private var idleSleepActivity: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
 
     private let tempRoot: URL
     private let injectedProvider: TTSProvider?
@@ -142,6 +146,15 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             )
         super.init()
         try? FileManager.default.createDirectory(at: self.tempRoot, withIntermediateDirectories: true)
+        self.sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pauseForSystemSleep()
+            }
+        }
     }
 
     // MARK: - Public Controls
@@ -165,7 +178,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         return true
     }
 
-    func load(document: SegmentedDocument) {
+    func load(document: SegmentedDocument, startIndex: Int = 0, autoPlay: Bool = true) {
         stopPlaybackInternal(terminateSynthesis: true)
         clearTempCache()
 
@@ -173,13 +186,25 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         let newDocID = UUID()
         self.documentID = newDocID
         _ = self.lifecycle.beginDocument(newDocID)
-        self.currentIndex = 0
 
         guard !document.segments.isEmpty else {
+            self.currentIndex = 0
             state = .idle
             return
         }
-        playSegment(at: 0)
+        let clampedStart = max(0, min(document.segments.count - 1, startIndex))
+        self.currentIndex = clampedStart
+
+        if autoPlay {
+            playSegment(at: clampedStart)
+        } else {
+            state = .paused(clampedStart)
+            schedulePrefetch(after: clampedStart - 1)
+        }
+    }
+
+    var cachedAudioCount: Int {
+        audioCache.count
     }
 
     func togglePlayPause() {
@@ -388,10 +413,49 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func shutdown() {
+        if let observer = sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            sleepObserver = nil
+        }
+        releaseIdleSleepAssertion()
         lifecycle.markShutDown()
         stopPlaybackInternal(terminateSynthesis: true)
         clearTempCache()
         try? FileManager.default.removeItem(at: tempRoot)
+    }
+
+    private func pauseForSystemSleep() {
+        switch state {
+        case .playing(let idx):
+            stopPlaybackWatchdog()
+            currentPlayer?.pause()
+            state = .paused(idx)
+        case .buffering(let idx):
+            playbackGeneration += 1
+            state = .paused(idx)
+        default:
+            break
+        }
+    }
+
+    private func updateIdleSleepAssertion(for newState: PlaybackState) {
+        if newState.isPlayingOrBuffering {
+            if idleSleepActivity == nil {
+                idleSleepActivity = ProcessInfo.processInfo.beginActivity(
+                    options: .idleSystemSleepDisabled,
+                    reason: "ReadPop audio playback"
+                )
+            }
+        } else {
+            releaseIdleSleepAssertion()
+        }
+    }
+
+    private func releaseIdleSleepAssertion() {
+        if let activity = idleSleepActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            idleSleepActivity = nil
+        }
     }
 
     // MARK: - Internal Playback
@@ -428,6 +492,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
         stopPlaybackInternal(terminateSynthesis: false)
         currentIndex = index
+        evictCacheOutsideWindow(around: index)
         playbackGeneration += 1
         let gen = playbackGeneration
 
@@ -575,6 +640,29 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private static let prefetchLookaheadCount = 10
+    private static let cacheKeepBehindCount = 5
+    private static let cacheKeepAheadCount = 15
+
+    /// Evicts cached audio files outside `[center - 5 ... center + 15]` so long books
+    /// maintain bounded temp disk and memory usage.
+    func evictCacheOutsideWindow(around center: Int) {
+        let minKeep = center - Self.cacheKeepBehindCount
+        let maxKeep = center + Self.cacheKeepAheadCount
+        let activeURL = currentPlayerURL
+        var keysToRemove: [CacheKey] = []
+        for (key, url) in audioCache {
+            if key.documentID != documentID || key.segmentIndex < minKeep || key.segmentIndex > maxKeep {
+                if url != activeURL {
+                    keysToRemove.append(key)
+                }
+            }
+        }
+        for key in keysToRemove {
+            if let url = audioCache.removeValue(forKey: key) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
 
     private func applyLiveSpeedToCurrentPlayer(resumePlayback: Bool) {
         guard let player = currentPlayer else { return }
