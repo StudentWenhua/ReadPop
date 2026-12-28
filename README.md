@@ -2,7 +2,7 @@
 
 # ReadPop
 
-**Highlight text anywhere on macOS. Press `⌃S`. Listen in a crisp native floating reader.**
+**Select text or files (EPUB, Markdown, TXT) anywhere on macOS. Press `⌃S`. Listen in a crisp native floating reader.**
 
 [![CI](https://github.com/StudentWenhua/ReadPop/actions/workflows/ci.yml/badge.svg)](https://github.com/StudentWenhua/ReadPop/actions/workflows/ci.yml)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
@@ -14,11 +14,11 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="ReadPop live follow-along demo" width="760" />
+  <img src="docs/assets/demo.gif" alt="ReadPop live follow-along, EPUB & Library demo" width="760" />
 </p>
 <p align="center">
-  <img src="docs/assets/light.png" alt="ReadPop Light Mode" width="375" />
-  <img src="docs/assets/dark.png" alt="ReadPop Dark Mode" width="375" />
+  <img src="docs/assets/light.png" alt="ReadPop Light Mode — Reader & Chapters" width="375" />
+  <img src="docs/assets/dark.png" alt="ReadPop Dark Mode — Built-in Library" width="375" />
 </p>
 
 **ReadPop** is a lightweight, pure native Swift / AppKit TTS reader for macOS. No Electron, no Python launcher, no background daemon, and no subscription — select text or a file (`.epub`, `.md`, `.txt`, or any plain text) anywhere on macOS, press **`Control + S`**, follow along with continuous scrolling and optically centered sentence highlighting, save long-form reads to your built-in **Library** with automatic chapter & sentence progress resume, and press **`Esc`** to exit cleanly.
@@ -36,7 +36,7 @@ Requires **macOS 14+** with Xcode Command Line Tools (`xcode-select --install`; 
 uv tool install edge-tts
 # or: pipx install edge-tts
 
-# 2. Clone, compile locally (~4s), register Quick Action, and auto-bind Control + S
+# 2. Clone, compile locally (~4s), register macOS Services, and auto-bind Control + S / Control + Shift + S
 git clone https://github.com/StudentWenhua/ReadPop.git
 cd ReadPop
 ./scripts/install.sh
@@ -90,7 +90,7 @@ readpop --bind-shortcut "control+shift+l" --clipboard
 | macOS Speak Selection | Yes | Mechanical (Siri / Compact) | Basic | Built-in | Free |
 | Speechify / NaturalReader | Yes | Yes | Yes | Heavy app + background agents | Paid subscription |
 | Bare `edge-tts` CLI | Via DIY script | Yes | No UI / No pause | Tiny | Free |
-| **ReadPop** | **Yes (Auto-bound `⌃S` + CLI)** | **Yes (Pluggable TTS)** | **Zero-reflow + click-to-jump** | **~770 KB native, zero daemon** | **Open Source (GPL-3.0)** |
+| **ReadPop** | **Yes (Auto-bound `⌃S` + CLI)** | **Yes (Pluggable TTS)** | **Zero-reflow + EPUB & Library** | **~1.5 MB native, zero daemon** | **Open Source (GPL-3.0)** |
 
 ## Highlights
 
@@ -108,7 +108,7 @@ readpop --bind-shortcut "control+shift+l" --clipboard
 ReadPop is designed to be discovered, installed, configured, and verified non-interactively by AI coding agents (Claude Code, Codex, Cursor, Antigravity, etc.):
 
 ```bash
-# Non-interactive install (compiles Swift binary, registers Quick Action, binds Control + S)
+# Non-interactive install (compiles Swift app, registers macOS Services, binds Control + S & Control + Shift + S)
 ./scripts/install.sh
 
 # Exit 0 means the binary and backend passed local checks. Inspect services for the shortcut.
@@ -188,7 +188,7 @@ Preferences live in `~/.config/readpop/config.json`. Click **`⋯` → Open Conf
 <details>
 <summary><strong>Run <code>readpop --doctor</code> first</strong></summary>
 
-`readpop --doctor` inspects your binary, `config.json`, TTS backend, installed Quick Action Service, and bound shortcut in one command, and prints exact next steps if anything is missing.
+`readpop --doctor` inspects your binary, `config.json`, TTS backend, registered macOS Services, and bound shortcuts in one command, and prints exact next steps if anything is missing.
 
 </details>
 
@@ -198,7 +198,7 @@ Preferences live in `~/.config/readpop/config.json`. Click **`⋯` → Open Conf
 1. Run `readpop --doctor` to confirm the service is installed and bound to `Control + S (⌃S)`.
 2. If you just installed ReadPop, switch apps once (or restart the active app) so macOS picks up the newly registered Services shortcut.
 3. Avoid bare `Option + Letter` (e.g. `⌥S`), which macOS text fields intercept as special characters.
-4. In Electron panes or PDF viewers that don't expose selections to macOS Services, copy the text and run `readpop` from Terminal.
+4. In Electron panes or PDF viewers that don't expose selections to macOS Services, copy the text and press **`Control + Shift + S` (`⌃⇧S`)** (or run `readpop --clipboard`).
 
 </details>
 

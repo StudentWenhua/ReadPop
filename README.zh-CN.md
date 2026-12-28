@@ -2,7 +2,7 @@
 
 # ReadPop
 
-**在 macOS 任意软件里选中文字，按 `⌃S`，弹出极简原生悬浮窗实时跟读。**
+**在 macOS 任意软件里选中文字或文件（EPUB / Markdown / TXT），按 `⌃S`，弹出极简原生悬浮窗实时跟读。**
 
 [![CI](https://github.com/StudentWenhua/ReadPop/actions/workflows/ci.yml/badge.svg)](https://github.com/StudentWenhua/ReadPop/actions/workflows/ci.yml)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
@@ -14,11 +14,11 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="ReadPop 实时跟读演示" width="760" />
+  <img src="docs/assets/demo.gif" alt="ReadPop 实时跟读、EPUB 与资料库演示" width="760" />
 </p>
 <p align="center">
-  <img src="docs/assets/light.png" alt="ReadPop 浅色模式" width="375" />
-  <img src="docs/assets/dark.png" alt="ReadPop 深色模式" width="375" />
+  <img src="docs/assets/light.png" alt="ReadPop 浅色模式 — 阅读与章节导航" width="375" />
+  <img src="docs/assets/dark.png" alt="ReadPop 深色模式 — 内置资料库" width="375" />
 </p>
 
 **ReadPop** 是一款极轻量的纯原生 Swift / AppKit macOS 听读工具。无 Electron 臃肿体积、无 Python 启动器、无后台常驻、无订阅付费——在任意软件里选中文字或在 Finder 选中文件（`.epub` / `.md` / 各类纯文本），按 **`Control + S`** 立刻弹出悬浮跟读窗，支持跨章连续滚动与逐句视觉居中高亮，点击顶栏书签即可加入内置「**资料库**」自动记忆章节与句子进度，听完按 **`Esc`** 彻底退出。
@@ -36,7 +36,7 @@
 uv tool install edge-tts
 # 或：pipx install edge-tts
 
-# 2. 克隆、本地编译（约 4 秒）、注册快速操作并自动绑定 Control + S
+# 2. 克隆、本地编译（约 4 秒）、注册原生系统服务并自动绑定 Control + S / Control + Shift + S
 git clone https://github.com/StudentWenhua/ReadPop.git
 cd ReadPop
 ./scripts/install.sh
@@ -90,7 +90,7 @@ readpop --bind-shortcut "control+shift+l" --clipboard
 | macOS 自带朗读 | 支持 | 偏机械（系统音色） | 基础高亮 | 系统内置 | 免费 |
 | Speechify / NaturalReader | 支持 | 支持 | 支持 | 较重客户端 + 后台驻留 | 付费订阅 |
 | 纯命令行 `edge-tts` | 需自写脚本 | 支持 | 无界面 / 无法暂停 | 极轻 | 免费 |
-| **ReadPop** | **支持（自动绑 `⌃S` + CLI）** | **支持（可插拔引擎）** | **零抖动高亮 + 点句跳转** | **~770 KB 原生、零常驻** | **开源（GPL-3.0）** |
+| **ReadPop** | **支持（自动绑 `⌃S` + CLI）** | **支持（可插拔引擎）** | **零抖动高亮 + EPUB 与资料库** | **~1.5 MB 原生、零常驻** | **开源（GPL-3.0）** |
 
 ## 核心特性
 
@@ -198,7 +198,7 @@ readpop --version                             # 查看版本
 1. 运行 `readpop --doctor`，确认服务已注册且已绑定 `Control + S (⌃S)`。
 2. 刚安装完时，请先切换一次窗口或重开当前软件，让 macOS 刷新服务快捷键缓存。
 3. 切勿绑定单纯的 `Option + 字母`（如 `⌥S`），macOS 文本区会将其拦截为特殊字符。
-4. 如果软件未向系统服务提供选区，复制文字后在终端直接运行 `readpop` 即可朗读剪贴板。
+4. 如果软件未向系统服务提供选区，复制文字后直接按 **`Control + Shift + S`（`⌃⇧S`）**（或在终端运行 `readpop --clipboard`）即可朗读剪贴板。
 
 </details>
 
