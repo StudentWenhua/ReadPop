@@ -123,11 +123,12 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private var audioCache: [CacheKey: URL] = [:]
     private var inFlightKeys: Set<CacheKey> = []
     private var prefetchInFlightKeys: Set<CacheKey> = []
+    private var prefetchFailedKeys: Set<CacheKey> = []
+    private var prefetchAnchorIndex: Int?
     private var inFlightWaiters: [CacheKey: [@MainActor (Result<URL, Error>) -> Void]] = [:]
 
     private let priorityQueue = DispatchQueue(label: "io.readpop.tts.priority", qos: .userInitiated)
     private let prefetchQueue = DispatchQueue(label: "io.readpop.tts.prefetch", qos: .utility, attributes: .concurrent)
-    private let prefetchSemaphore = DispatchSemaphore(value: 3)
 
     init(
         config: AppConfig,
@@ -417,6 +418,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
     func retryCurrent() {
         guard let doc = document, !doc.segments.isEmpty else { return }
+        prefetchFailedKeys.removeAll()
         let idx = state.activeIndex ?? currentIndex
         playSegment(at: max(0, min(doc.segments.count - 1, idx)))
     }
@@ -649,6 +651,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private static let prefetchLookaheadCount = 10
+    private static let maxPrefetchConcurrency = 2
     private static let cacheKeepBehindCount = 5
     private static let cacheKeepAheadCount = 15
 
@@ -772,41 +775,66 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func schedulePrefetch(after index: Int) {
-        guard let doc = document else { return }
+        prefetchAnchorIndex = index
+        pumpPrefetchQueue()
+    }
+
+    /// Maintains strictly ordered, bounded background prefetch on `@MainActor` (no blocking semaphore threads).
+    /// Only actually running tasks are in `inFlightKeys`, so clicking ahead to an unstarted sentence
+    /// immediately dispatches on `priorityQueue` without head-of-line blocking.
+    private func pumpPrefetchQueue() {
+        guard let doc = document, let anchor = prefetchAnchorIndex else { return }
+        switch state {
+        case .playing, .paused:
+            break
+        default:
+            return
+        }
+
         let voice = config.voice
         let targetSpeed = config.speed
         let synthSpeed = synthesisSpeed(for: targetSpeed)
         let rateStr = AppConfig.rateString(forSpeed: synthSpeed)
 
-        let upper = min(doc.segments.count - 1, index + Self.prefetchLookaheadCount)
-        guard index + 1 <= upper else { return }
+        let lower = anchor + 1
+        let upper = min(doc.segments.count - 1, anchor + Self.prefetchLookaheadCount)
+        guard lower <= upper else { return }
 
-        for nextIdx in (index + 1)...upper {
-            let seg = doc.segments[nextIdx]
-            if seg.text.rangeOfCharacter(from: .alphanumerics) == nil { continue }
-            let key = CacheKey(
-                documentID: documentID,
-                segmentIndex: nextIdx,
-                provider: config.provider,
-                voice: voice,
-                rateString: rateStr
-            )
-            if audioCache[key] != nil || inFlightKeys.contains(key) { continue }
-            if findReusableCachedAudio(
-                segmentIndex: nextIdx,
-                provider: config.provider,
-                voice: voice,
-                targetSpeed: targetSpeed,
-                ratioBounds: 0.65...1.5
-            ) != nil {
-                continue
+        while prefetchInFlightKeys.count < Self.maxPrefetchConcurrency {
+            var nextCandidate: (key: CacheKey, text: String)?
+            for nextIdx in lower...upper {
+                let seg = doc.segments[nextIdx]
+                if seg.text.rangeOfCharacter(from: .alphanumerics) == nil { continue }
+                let key = CacheKey(
+                    documentID: documentID,
+                    segmentIndex: nextIdx,
+                    provider: config.provider,
+                    voice: voice,
+                    rateString: rateStr
+                )
+                if audioCache[key] != nil || inFlightKeys.contains(key) || prefetchFailedKeys.contains(key) {
+                    continue
+                }
+                if findReusableCachedAudio(
+                    segmentIndex: nextIdx,
+                    provider: config.provider,
+                    voice: voice,
+                    targetSpeed: targetSpeed,
+                    ratioBounds: 0.65...1.5
+                ) != nil {
+                    continue
+                }
+                nextCandidate = (key, seg.text)
+                break
             }
+
+            guard let candidate = nextCandidate else { break }
             synthesizeSegment(
-                key: key,
-                text: seg.text,
+                key: candidate.key,
+                text: candidate.text,
                 speed: synthSpeed,
                 highPriority: false,
-                retryOnce: false,
+                retryOnce: true,
                 completion: nil
             )
         }
@@ -847,7 +875,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         let registry = highPriority ? self.priorityRegistry : self.prefetchRegistry
         let lifecycle = self.lifecycle
         let requiredPrefetchEpoch: UInt64? = highPriority ? nil : lifecycle.currentPrefetchEpoch
-        let semaphore = self.prefetchSemaphore
         let language = config.resolvedLanguage
 
         let request = TTSRequest(
@@ -859,15 +886,6 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         )
 
         let work: @Sendable () -> Void = {
-            if !highPriority {
-                semaphore.wait()
-            }
-            defer {
-                if !highPriority {
-                    semaphore.signal()
-                }
-            }
-
             guard lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) else {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -877,12 +895,16 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                     for waiter in waiters {
                         waiter(.failure(TTSError.cancelled))
                     }
+                    if !highPriority {
+                        self.pumpPrefetchQueue()
+                    }
                 }
                 return
             }
 
             var lastError: Error?
             let attempts = retryOnce ? 2 : 1
+            let backoffSeconds: TimeInterval = highPriority ? 0.35 : 0.55
             for attempt in 0..<attempts {
                 guard lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) else {
                     lastError = TTSError.cancelled
@@ -902,8 +924,19 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                 } catch {
                     lastError = error
                     let isRetryable = (error as? TTSError)?.isRetryable ?? true
-                    if isRetryable && attempt + 1 < attempts && lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) {
-                        Thread.sleep(forTimeInterval: 0.35)
+                    if isRetryable && attempt + 1 < attempts {
+                        // Interruptible backoff in 50ms slices so jumps/voice switches/shutdown cancel immediately.
+                        let deadline = Date().addingTimeInterval(backoffSeconds)
+                        while Date() < deadline {
+                            if !lifecycle.isValid(documentID: key.documentID, requiredPrefetchEpoch: requiredPrefetchEpoch) {
+                                lastError = TTSError.cancelled
+                                break
+                            }
+                            Thread.sleep(forTimeInterval: 0.05)
+                        }
+                        if case TTSError.cancelled? = lastError {
+                            break
+                        }
                     } else {
                         break
                     }
@@ -919,6 +952,11 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
 
                 if let finalError {
                     try? FileManager.default.removeItem(at: outURL)
+                    let isCancelled: Bool
+                    if case TTSError.cancelled = finalError { isCancelled = true } else { isCancelled = false }
+                    if !highPriority && !isCancelled && self.documentID == key.documentID {
+                        self.prefetchFailedKeys.insert(key)
+                    }
                     // If a playback waiter joined a background prefetch that failed retryably,
                     // immediately give it a single high-priority retry instead of failing silently.
                     let isRetryable = (finalError as? TTSError)?.isRetryable ?? true
@@ -940,14 +978,22 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                     for waiter in waiters {
                         waiter(.failure(finalError))
                     }
+                    if !highPriority {
+                        self.pumpPrefetchQueue()
+                    }
                 } else {
                     if self.documentID == key.documentID && lifecycle.isValid(documentID: key.documentID) {
                         self.audioCache[key] = outURL
+                        // Any successful synthesis confirms backend health; clear transient prefetch failures.
+                        self.prefetchFailedKeys.removeAll()
                     } else {
                         try? FileManager.default.removeItem(at: outURL)
                     }
                     for waiter in waiters {
                         waiter(.success(outURL))
+                    }
+                    if !highPriority {
+                        self.pumpPrefetchQueue()
                     }
                 }
             }
@@ -965,6 +1011,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         prefetchRegistry.cancelAll()
         inFlightKeys.subtract(prefetchInFlightKeys)
         prefetchInFlightKeys.removeAll()
+        prefetchFailedKeys.removeAll()
     }
 
     private func stopPlaybackInternal(terminateSynthesis: Bool) {
@@ -982,6 +1029,8 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             prefetchRegistry.cancelAll()
             inFlightKeys.removeAll()
             prefetchInFlightKeys.removeAll()
+            prefetchFailedKeys.removeAll()
+            prefetchAnchorIndex = nil
             let waiters = inFlightWaiters.values.flatMap { $0 }
             inFlightWaiters.removeAll()
             for waiter in waiters {

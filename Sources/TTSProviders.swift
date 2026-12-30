@@ -297,6 +297,62 @@ private func verifyNonEmptyAudio(at url: URL) throws {
     }
 }
 
+enum SubprocessErrorParser {
+    /// Extracts the last meaningful error line from CLI stderr (where Python/Node/Rust tracebacks
+    /// print the actual root cause) and strips noisy query parameters from URLs.
+    static func summarizeStderr(_ raw: String, maxLength: Int = 140) -> String {
+        let decoratorChars = CharacterSet(charactersIn: "^~-= \t")
+        let lines = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                return line.unicodeScalars.contains { !decoratorChars.contains($0) }
+            }
+        guard var summary = lines.last else { return "" }
+        // Strip query strings (e.g. ?TrustedClientToken=...) from embedded URLs
+        if let regex = try? NSRegularExpression(pattern: #"(https?|wss?)://[^\s?]+\?[^\s"']+"#) {
+            let fullRange = NSRange(summary.startIndex..., in: summary)
+            let matches = regex.matches(in: summary, range: fullRange).reversed()
+            for match in matches {
+                guard let range = Range(match.range, in: summary) else { continue }
+                let token = String(summary[range])
+                if let qIdx = token.firstIndex(of: "?") {
+                    summary.replaceSubrange(range, with: String(token[..<qIdx]))
+                }
+            }
+        }
+        if summary.count > maxLength {
+            return String(summary.prefix(maxLength - 1)) + "…"
+        }
+        return summary
+    }
+
+    static func classifyEdgeTTSError(status: Int32, stderr: String) -> TTSError {
+        let summary = summarizeStderr(stderr)
+        let lower = summary.lowercased()
+        if lower.contains("noaudioreceived") || lower.contains("no audio was received") {
+            return .emptyAudio
+        }
+        if lower.contains("429") || lower.contains("too many requests") || lower.contains("rate limit") {
+            return .rateLimited(summary)
+        }
+        if lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("connection")
+            || lower.contains("connector")
+            || lower.contains("serverdisconnected")
+            || lower.contains("reset by peer")
+            || lower.contains("nodename nor servname")
+            || lower.contains("name or service not known")
+            || lower.contains("unreachable")
+            || lower.contains("ssl") {
+            return .networkError(summary)
+        }
+        return .commandFailed(status, summary)
+    }
+}
+
 // MARK: - edge-tts Provider
 
 struct EdgeTTSProvider: TTSProvider {
@@ -335,7 +391,7 @@ struct EdgeTTSProvider: TTSProvider {
             throw TTSError.cancelled
         }
         guard result.status == 0 else {
-            throw TTSError.commandFailed(result.status, String(result.stderr.prefix(160)))
+            throw SubprocessErrorParser.classifyEdgeTTSError(status: result.status, stderr: result.stderr)
         }
         try verifyNonEmptyAudio(at: request.outputURL)
     }
@@ -579,7 +635,7 @@ struct CommandTTSProvider: TTSProvider {
             throw TTSError.cancelled
         }
         guard result.status == 0 else {
-            throw TTSError.commandFailed(result.status, String(result.stderr.prefix(160)))
+            throw TTSError.commandFailed(result.status, SubprocessErrorParser.summarizeStderr(result.stderr))
         }
         try verifyNonEmptyAudio(at: request.outputURL)
     }

@@ -1488,6 +1488,95 @@ enum ReadPopUnitTests {
             engine2.setVoice("zh-CN-YunxiNeural")
             try expect(slowProvider.cancelledCount >= 1, "setVoice must cancel stale background prefetch")
         }
+
+        await runner.run("SubprocessErrorParser extracts root cause from tracebacks, strips URL tokens & classifies edge-tts errors") {
+            let pyTraceback = """
+            Traceback (most recent call last):
+              File "/Users/example/.local/bin/edge-tts", line 10, in <module>
+                sys.exit(main())
+                ~~~~~~~~^^^^^^
+            aiohttp.client_exceptions.ConnectionTimeoutError: Connection timeout to host wss://speech.platform.bing.com/consumer/speech/v1?TrustedClientToken=SECRET&Sec-MS-GEC=XYZ
+            """
+            let summary = SubprocessErrorParser.summarizeStderr(pyTraceback)
+            try expect(summary.contains("ConnectionTimeoutError"), "Expected last meaningful line, got: \(summary)")
+            try expect(!summary.contains("Traceback"), "Must not include Python traceback header")
+            try expect(!summary.contains("TrustedClientToken"), "Must strip noisy query tokens")
+            try expect(summary.contains("wss://speech.platform.bing.com/consumer/speech/v1"))
+
+            let netErr = SubprocessErrorParser.classifyEdgeTTSError(status: 1, stderr: pyTraceback)
+            if case .networkError(let msg) = netErr {
+                try expect(msg.contains("ConnectionTimeoutError"))
+            } else {
+                try expect(false, "Expected .networkError, got \(netErr)")
+            }
+
+            let rateErr = SubprocessErrorParser.classifyEdgeTTSError(status: 1, stderr: "HTTP 429 Too Many Requests")
+            if case .rateLimited = rateErr {} else {
+                try expect(false, "Expected .rateLimited, got \(rateErr)")
+            }
+
+            let emptyErr = SubprocessErrorParser.classifyEdgeTTSError(status: 1, stderr: "edge_tts.exceptions.NoAudioReceived: No audio was received.")
+            try expectEqual(emptyErr, .emptyAudio)
+        }
+
+        await runner.runOnMain("TTSEngine bounded prefetch avoids head-of-line blocking on jumps & retries transient prefetch failures") {
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("readpop_engine_bounded_\(UUID().uuidString.prefix(8))", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+            // Outcomes:
+            // Attempt 0 (seg 0): fast success (0.01s)
+            // Attempts 1, 2 (background prefetch seg 1, seg 2): slow (0.45s) -> only 2 slots run concurrently!
+            // Attempt 3 (user clicks seg 4 while seg 1 & 2 are slow): fast high-priority success (0.01s)!
+            let provider = MockTTSProvider(
+                outcomes: [
+                    .succeedWAV(delaySeconds: 0.01),
+                    .succeedWAV(delaySeconds: 0.45),
+                    .succeedWAV(delaySeconds: 0.45),
+                    .succeedWAV(delaySeconds: 0.01),
+                ],
+                defaultOutcome: .succeedWAV(delaySeconds: 0.01),
+                wavDuration: 0.40
+            )
+            var cfg = AppConfig.defaults(language: .en)
+            cfg.speed = 1.0
+            let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
+            defer { engine.shutdown() }
+
+            let doc = TextSegmenter.segment("Line one.\nLine two.\nLine three.\nLine four.\nLine five.\nLine six.")
+            engine.load(document: doc)
+
+            let prefetchStarted = await waitUntil(timeout: 1.5) {
+                engine.state == .playing(0) && provider.attemptCount >= 3
+            }
+            try expect(prefetchStarted, "Expected seg 0 playing and 2 bounded prefetch tasks started")
+            // Bounded concurrency = 2: seg 0 (1) + seg 1 & seg 2 (2) = 3 total, NOT all 6 at once
+            try expectEqual(provider.attemptCount, 3, "Bounded prefetch must run at most 2 concurrent tasks")
+
+            // Jumping ahead to seg 4 (not yet prefetched) must fire immediately on priorityQueue, not wait 0.45s!
+            let t0 = Date()
+            engine.jumpTo(index: 4, autoPlay: true)
+            let played4 = await waitUntil(timeout: 0.25) { engine.state == .playing(4) }
+            let elapsed = Date().timeIntervalSince(t0)
+            try expect(played4, "Jump to seg 4 should play immediately without head-of-line blocking (elapsed=\(elapsed)s)")
+
+            // Verify background prefetch retries once on transient error instead of leaving cache empty
+            let retryProvider = MockTTSProvider(
+                outcomes: [
+                    .succeedWAV(delaySeconds: 0.01),                // seg 0 active
+                    .fail(.networkError("transient timeout"), delaySeconds: 0.01), // seg 1 prefetch attempt 1 fails
+                    .succeedWAV(delaySeconds: 0.01),                // seg 1 prefetch retry succeeds!
+                ],
+                defaultOutcome: .succeedWAV(delaySeconds: 0.01),
+                wavDuration: 0.50
+            )
+            let engine2 = TTSEngine(config: cfg, provider: retryProvider, tempRoot: tempRoot, persistConfig: false)
+            defer { engine2.shutdown() }
+            let shortDoc = TextSegmenter.segment("Alpha sentence.\nBeta sentence.")
+            engine2.load(document: shortDoc)
+            let recoveredCache = await waitUntil(timeout: 2.0) { engine2.cachedAudioCount >= 2 }
+            try expect(recoveredCache, "Background prefetch should recover seg 1 on transient failure via 1 retry")
+        }
     }
 
     // MARK: - 7. CLIDispatcher
