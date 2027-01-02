@@ -1577,6 +1577,45 @@ enum ReadPopUnitTests {
             let recoveredCache = await waitUntil(timeout: 2.0) { engine2.cachedAudioCount >= 2 }
             try expect(recoveredCache, "Background prefetch should recover seg 1 on transient failure via 1 retry")
         }
+
+        await runner.runOnMain("TTSEngine rapid togglePlayPause stays stable & resuming after pause near EOF advances to next sentence") {
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("readpop_engine_toggle_\(UUID().uuidString.prefix(8))", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+            let provider = MockTTSProvider(
+                defaultOutcome: .succeedWAV(delaySeconds: 0.01),
+                wavDuration: 0.45,
+                maxSynthesisSpeed: 2.0
+            )
+            var cfg = AppConfig.defaults(language: .en)
+            cfg.speed = 3.0 // 1.5x local AVAudioPlayer.rate
+            let engine = TTSEngine(config: cfg, provider: provider, tempRoot: tempRoot, persistConfig: false)
+            defer { engine.shutdown() }
+
+            let doc = TextSegmenter.segment("First long sentence.\nSecond sentence follows.")
+            engine.load(document: doc)
+            let started = await waitUntil(timeout: 1.5) { engine.state == .playing(0) }
+            try expect(started, "Sentence 0 should start playing")
+
+            // Rapidly toggle pause/resume 6 times without resetting rate or erroring
+            for _ in 0..<3 {
+                engine.togglePlayPause()
+                try expectEqual(engine.state, .paused(0))
+                engine.togglePlayPause()
+                try expectEqual(engine.state, .playing(0))
+            }
+            if let rate = engine.activePlaybackRate {
+                try expectApproxEqual(Double(rate), 1.5)
+            }
+
+            // Pausing right near EOF and resuming must advance to sentence 1 instead of replaying sentence 0
+            engine.simulatePauseNearEOFForTesting()
+            try expectEqual(engine.state, .paused(0))
+            engine.togglePlayPause()
+            let advanced = await waitUntil(timeout: 1.5) { engine.state == .playing(1) }
+            try expect(advanced, "Resuming from pause near EOF should advance to sentence 1")
+        }
     }
 
     // MARK: - 7. CLIDispatcher

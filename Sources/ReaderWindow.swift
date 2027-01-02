@@ -2602,6 +2602,7 @@ final class ReaderWindowController: NSObject, NSWindowDelegate {
         switch event.keyCode {
         case 49: // Space
             guard session.hasActiveDocument else { return false }
+            guard !event.isARepeat else { return true }
             onPlayPause()
             return true
         case 53: // Esc

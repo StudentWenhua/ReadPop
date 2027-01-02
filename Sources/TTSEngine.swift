@@ -105,6 +105,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
     private var currentPlayer: AVAudioPlayer?
     private var currentPlayerURL: URL?
     private var currentPlayerSynthesizedSpeed: Double = 1.0
+    private var pausedAtTime: TimeInterval?
     private var playbackWatchdog: Timer?
     private var watchdogLastTime: TimeInterval = 0
     private var watchdogLastProgressAt: Date = .distantPast
@@ -225,15 +226,41 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         switch state {
         case .playing(let idx):
             stopPlaybackWatchdog()
-            currentPlayer?.pause()
+            if let player = currentPlayer {
+                let captured = player.currentTime
+                player.pause()
+                pausedAtTime = captured
+            } else {
+                pausedAtTime = nil
+            }
             state = .paused(idx)
 
         case .buffering(let idx):
             playbackGeneration += 1
+            pausedAtTime = nil
             state = .paused(idx)
 
         case .paused(let idx):
-            if currentPlayer != nil {
+            if let player = currentPlayer {
+                let nearEndNow = player.duration > 0 && (player.duration - player.currentTime) <= 0.08
+                // If paused right at the end of a sentence, CoreAudio may finish draining its tail buffer
+                // and silently reset currentTime to 0 without firing audioPlayerDidFinishPlaying.
+                let drainedAfterEOF: Bool = {
+                    guard let captured = pausedAtTime, player.duration > 0 else { return false }
+                    return (player.duration - captured) <= 0.25 && player.currentTime < 0.05
+                }()
+                pausedAtTime = nil
+
+                if nearEndNow || drainedAfterEOF {
+                    if idx + 1 < doc.segments.count {
+                        playSegment(at: idx + 1)
+                    } else {
+                        stopPlaybackInternal(terminateSynthesis: false)
+                        state = .finished
+                    }
+                    return
+                }
+
                 applyLiveSpeedToCurrentPlayer(resumePlayback: true)
                 if let activePlayer = currentPlayer {
                     if !activePlayer.isPlaying && !activePlayer.play() {
@@ -247,6 +274,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
                     playSegment(at: idx)
                 }
             } else {
+                pausedAtTime = nil
                 playSegment(at: idx)
             }
 
@@ -481,6 +509,16 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         currentPlayer?.stop()
     }
 
+    /// Test hook: pauses current player right near EOF so tests can verify Space resume advances cleanly.
+    func simulatePauseNearEOFForTesting() {
+        guard case .playing(let idx) = state, let player = currentPlayer, player.duration > 0.05 else { return }
+        stopPlaybackWatchdog()
+        player.currentTime = max(0, player.duration - 0.03)
+        pausedAtTime = player.currentTime
+        player.pause()
+        state = .paused(idx)
+    }
+
     private func synthesisSpeed(for targetSpeed: Double) -> Double {
         max(0.5, min(targetSpeed, provider.maxSynthesisSpeed))
     }
@@ -598,6 +636,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         currentPlayer?.stop()
         currentPlayer = nil
         currentPlayerURL = nil
+        pausedAtTime = nil
 
         do {
             var player = try makeConfiguredPlayer(url: url, synthesizedSpeed: synthesizedSpeed)
@@ -613,6 +652,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
             self.currentPlayer = player
             self.currentPlayerURL = url
             self.currentPlayerSynthesizedSpeed = synthesizedSpeed
+            self.pausedAtTime = nil
             self.state = .playing(index)
             self.startPlaybackWatchdog(for: player)
         } catch {
@@ -680,7 +720,11 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         guard let player = currentPlayer else { return }
         let ratio = Float(max(0.5, min(2.0, config.speed / max(0.5, currentPlayerSynthesizedSpeed))))
         if player.enableRate {
-            player.rate = ratio
+            // Avoid redundant rate writes on resume — writing player.rate forces CoreAudio's
+            // AQ Time-stretcher and Bluetooth SpatializationManager to re-initialize mid-sentence.
+            if abs(player.rate - ratio) > 0.005 {
+                player.rate = ratio
+            }
             return
         }
         guard abs(ratio - 1.0) > 0.005, let url = currentPlayerURL else { return }
@@ -1022,6 +1066,7 @@ final class TTSEngine: NSObject, AVAudioPlayerDelegate {
         currentPlayer?.stop()
         currentPlayer = nil
         currentPlayerURL = nil
+        pausedAtTime = nil
         if terminateSynthesis {
             playbackGeneration += 1
             lifecycle.bumpPrefetchEpoch()
